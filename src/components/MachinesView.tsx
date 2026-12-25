@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronUp,
   ListOrdered,
+  Search,
 } from 'lucide-react';
 import { MACHINE_CATALOG } from '../data/machines';
 import { FABRIC_CATALOG } from '../data/fabrics';
@@ -44,7 +45,16 @@ export function MachinesView({
     garage[0]?.specId || allMachines[0].id
   );
   const [selectedFabricId, setSelectedFabricId] = useState<string>(FABRIC_CATALOG[0].id);
+  const [machineQuery, setMachineQuery] = useState('');
+  const [fabricQuery, setFabricQuery] = useState('');
   const [showAddMachine, setShowAddMachine] = useState(false);
+
+  const filteredMachines = allMachines.filter((m) =>
+    `${m.brand} ${m.model} ${m.categoryLabel}`.toLowerCase().includes(machineQuery.trim().toLowerCase())
+  );
+  const filteredFabrics = FABRIC_CATALOG.filter((f) =>
+    `${f.name} ${f.groupLabel}`.toLowerCase().includes(fabricQuery.trim().toLowerCase())
+  );
 
   // Custom machine form
   const [customBrand, setCustomBrand] = useState('');
@@ -182,7 +192,7 @@ export function MachinesView({
           }`}
         >
           <Wrench className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span className="truncate">Гараж ({garage.length})</span>
+          <span className="truncate">Мои ({garage.length})</span>
         </button>
       </div>
 
@@ -218,50 +228,76 @@ export function MachinesView({
                     })}
                   </div>
                 )}
+                <div className="relative mb-2">
+                  <Search className="w-3.5 h-3.5 text-[#8B8379] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={machineQuery}
+                    onChange={(e) => setMachineQuery(e.target.value)}
+                    placeholder="Найти модель (Janome, Juki, Brother, Elna…)"
+                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] text-xs focus:outline-none focus:border-[#C85A3F]"
+                  />
+                </div>
                 <select
                   value={selectedMachineId}
                   onChange={(e) => setSelectedMachineId(e.target.value)}
                   className="w-full max-w-full min-w-0 rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#C85A3F]/30 focus:border-[#C85A3F]"
                 >
-                  {customMachines.length > 0 && (
+                  {customMachines.filter((m) => filteredMachines.includes(m)).length > 0 && (
                     <optgroup label="Мои добавленные модели">
-                      {customMachines.map((m) => (
+                      {customMachines
+                        .filter((m) => filteredMachines.includes(m))
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.brand} {m.model}
+                          </option>
+                        ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Швейные машины">
+                    {filteredMachines
+                      .filter((m) => m.category === 'sewing' && !customMachines.includes(m))
+                      .map((m) => (
                         <option key={m.id} value={m.id}>
                           {m.brand} {m.model}
                         </option>
                       ))}
-                    </optgroup>
-                  )}
-                  <optgroup label="Швейные машины">
-                    {MACHINE_CATALOG.filter((m) => m.category === 'sewing').map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.brand} {m.model}
-                      </option>
-                    ))}
                   </optgroup>
                   <optgroup label="Оверлоки">
-                    {MACHINE_CATALOG.filter((m) => m.category === 'overlock').map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.brand} {m.model}
-                      </option>
-                    ))}
+                    {filteredMachines
+                      .filter((m) => m.category === 'overlock' && !customMachines.includes(m))
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.brand} {m.model}
+                        </option>
+                      ))}
                   </optgroup>
                   <optgroup label="Распошивальные">
-                    {MACHINE_CATALOG.filter((m) => m.category === 'coverstitch').map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.brand} {m.model}
-                      </option>
-                    ))}
+                    {filteredMachines
+                      .filter((m) => m.category === 'coverstitch' && !customMachines.includes(m))
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.brand} {m.model}
+                        </option>
+                      ))}
                   </optgroup>
                 </select>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#6E675F] mb-2">
-                  2. Выберите ткань
+                  2. Выберите ткань ({FABRIC_CATALOG.length} видов)
                 </label>
-                <div className="grid grid-cols-1 gap-1.5">
-                  {FABRIC_CATALOG.map((f) => {
+                <div className="relative mb-2">
+                  <Search className="w-3.5 h-3.5 text-[#8B8379] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={fabricQuery}
+                    onChange={(e) => setFabricQuery(e.target.value)}
+                    placeholder="Поиск ткани: футер, шёлк, муслин, бифлекс…"
+                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] text-xs focus:outline-none focus:border-[#C85A3F]"
+                  />
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 max-h-72 overflow-y-auto pr-1">
+                  {filteredFabrics.map((f) => {
                     const active = selectedFabricId === f.id;
                     return (
                       <button
@@ -685,7 +721,7 @@ export function MachinesView({
 
           {garage.length === 0 ? (
             <div className="bg-white border border-dashed border-[#DDD5C9] rounded-2xl p-8 text-center">
-              <p className="text-[#6E675F] text-sm">В гараже пока пусто. Добавьте свою первую машинку или оверлок.</p>
+              <p className="text-[#6E675F] text-sm">В списке «Мои» пока пусто. Добавьте свою швейную машинку, оверлок или распошивалку.</p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

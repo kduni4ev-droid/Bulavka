@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Search,
   Ruler,
@@ -10,26 +10,20 @@ import {
   X,
   CheckCircle2,
   Projector,
-  Users,
-  Star,
-  Plus,
+  BookOpen,
   Globe,
+  Compass,
 } from 'lucide-react';
 import bundledData from '../data/parsedPatterns.json';
+import { BasePatternBuilder } from './BasePatternBuilder';
+import { JournalView } from './JournalView';
 import {
-  buildCommunitySubmitUrl,
   calculateFitAdjustment,
-  fetchCommunityReviews,
   fetchGitHubPatterns,
   fetchLiveOpenPatterns,
 } from '../services/patternCatalog';
-import {
-  loadCloudCommunityReviews,
-  publishCloudCommunityReview,
-} from '../services/firebase';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import type {
-  CommunityReview,
   FabricGroup,
   ParsedPattern,
   PatternAudience,
@@ -83,7 +77,7 @@ const AUDIENCE_LABELS: Record<PatternAudience | 'all', string> = {
 const PAGE_SIZE = 30;
 
 interface CatalogFilters {
-  subTab: 'patterns' | 'community';
+  subTab: 'patterns' | 'builder' | 'journal';
   search: string;
   category: PatternCategory | 'all';
   fabricGroup: FabricGroup | 'all';
@@ -111,12 +105,12 @@ export function CatalogView({
   onOpenProjector,
 }: CatalogViewProps) {
   const [filters, setFilters] = useLocalStorage<CatalogFilters>(
-    'bulavka_catalog_filters_v1',
+    'bulavka_catalog_filters_v2',
     DEFAULT_FILTERS
   );
   const { subTab, search, category, fabricGroup, difficulty, audience, langFilter } = filters;
 
-  const setSubTab = (v: 'patterns' | 'community') => setFilters((f) => ({ ...f, subTab: v }));
+  const setSubTab = (v: 'patterns' | 'builder' | 'journal') => setFilters((f) => ({ ...f, subTab: v }));
   const setSearch = (v: string) => setFilters((f) => ({ ...f, search: v }));
   const setCategory = (v: PatternCategory | 'all') => setFilters((f) => ({ ...f, category: v }));
   const setFabricGroup = (v: FabricGroup | 'all') => setFilters((f) => ({ ...f, fabricGroup: v }));
@@ -131,33 +125,6 @@ export function CatalogView({
   const [refreshing, setRefreshing] = useState(false);
   const [parsingLive, setParsingLive] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState('');
-
-  // Community state (GitHub + local user reviews)
-  const [githubReviews, setGithubReviews] = useLocalStorage<CommunityReview[]>(
-    'bulavka_gh_reviews_v1',
-    []
-  );
-  const [localReviews, setLocalReviews] = useLocalStorage<CommunityReview[]>(
-    'bulavka_local_reviews_v1',
-    []
-  );
-  const [showReviewForm, setShowReviewForm] = useState(false);
-  const [revPatternTitle, setRevPatternTitle] = useState('');
-  const [revAuthor, setRevAuthor] = useState('');
-  const [revFabric, setRevFabric] = useState('');
-  const [revAdjustments, setRevAdjustments] = useState('');
-  const [revRating, setRevRating] = useState(5);
-  const [revFilterSize, setRevFilterSize] = useState<string>('all');
-
-  useEffect(() => {
-    Promise.all([
-      loadCloudCommunityReviews().catch(() => []),
-      fetchCommunityReviews().catch(() => []),
-    ]).then(([cloudRevs, ghRevs]) => {
-      const merged = [...cloudRevs, ...ghRevs];
-      if (merged.length > 0) setGithubReviews(merged);
-    });
-  }, [setGithubReviews]);
 
   const allPatterns = useMemo(() => {
     const map = new Map<string, ParsedPattern>();
@@ -192,32 +159,18 @@ export function CatalogView({
 
   const displayedPatterns = filtered.slice(0, visibleCount);
 
-  const allReviews = useMemo(() => {
-    const map = new Map<string, CommunityReview>();
-    for (const r of [...localReviews, ...githubReviews]) {
-      map.set(r.id, r);
-    }
-    return Array.from(map.values()).filter(
-      (r) => revFilterSize === 'all' || String(r.sizeRu) === revFilterSize
-    );
-  }, [localReviews, githubReviews, revFilterSize]);
-
-  // 1. Instant sync from GitHub releases/patterns.json + community.json
+  // 1. Instant sync from GitHub releases/patterns.json
   const handleRefreshFromGitHub = async () => {
     setRefreshing(true);
     setRefreshMsg('');
     try {
-      const [ghPatterns, ghRevs] = await Promise.all([
-        fetchGitHubPatterns(),
-        fetchCommunityReviews().catch(() => []),
-      ]);
+      const ghPatterns = await fetchGitHubPatterns();
       if (ghPatterns.length > 0) {
         setLivePatterns(ghPatterns);
         setRefreshMsg(`База обновлена с GitHub: ${ghPatterns.length} выкроек`);
       } else {
         setRefreshMsg('На GitHub пока нет новых выкроек — используется встроенная база');
       }
-      if (ghRevs.length > 0) setGithubReviews(ghRevs);
     } catch {
       setRefreshMsg('Нет подключения к сети — используется встроенная оффлайн-база');
     } finally {
@@ -249,37 +202,6 @@ export function CatalogView({
       setParsingLive(false);
       setTimeout(() => setRefreshMsg(''), 4000);
     }
-  };
-
-  const handleAddReview = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!revPatternTitle.trim() || !revAdjustments.trim()) return;
-    const fitEst = calculateFitAdjustment(allPatterns[0], measurements);
-    const reviewPayload: Omit<CommunityReview, 'id'> = {
-      patternId: 'custom',
-      patternTitle: revPatternTitle.trim(),
-      author: revAuthor.trim() || 'Швея Булавки',
-      heightCm: measurements.heightCm,
-      sizeRu: fitEst.bustSize.ru,
-      fabric: revFabric.trim() || 'Ткань не указана',
-      rating: revRating,
-      adjustments: revAdjustments.trim(),
-      createdAt: new Date().toISOString().slice(0, 10),
-    };
-    const newRev: CommunityReview = {
-      ...reviewPayload,
-      id: `local-rev-${Date.now()}`,
-    };
-    setLocalReviews((prev) => [newRev, ...prev]);
-    try {
-      await publishCloudCommunityReview(reviewPayload);
-    } catch {
-      // Saved locally even if not signed in or offline
-    }
-    setRevPatternTitle('');
-    setRevFabric('');
-    setRevAdjustments('');
-    setShowReviewForm(false);
   };
 
   const selectedFit = selectedPattern
@@ -334,28 +256,39 @@ export function CatalogView({
       </div>
 
       {/* Sub-tabs */}
-      <div className="flex gap-1.5 bg-[#EFEAE2] p-1 rounded-xl w-full sm:w-fit">
+      <div className="grid grid-cols-3 sm:flex gap-1 bg-[#EFEAE2] p-1 rounded-xl w-full sm:w-fit">
         <button
           onClick={() => setSubTab('patterns')}
-          className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition ${
+          className={`flex items-center justify-center gap-1 px-2 sm:px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition min-w-0 ${
             subTab === 'patterns'
               ? 'bg-white text-[#1F1D1B] shadow-xs'
               : 'text-[#6E675F] hover:text-[#1F1D1B]'
           }`}
         >
-          <Scissors className="w-4 h-4" />
-          Выкройки ({allPatterns.length})
+          <Scissors className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">Каталог</span>
         </button>
         <button
-          onClick={() => setSubTab('community')}
-          className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition ${
-            subTab === 'community'
+          onClick={() => setSubTab('builder')}
+          className={`flex items-center justify-center gap-1 px-2 sm:px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition min-w-0 ${
+            subTab === 'builder'
               ? 'bg-white text-[#1F1D1B] shadow-xs'
               : 'text-[#6E675F] hover:text-[#1F1D1B]'
           }`}
         >
-          <Users className="w-4 h-4" />
-          Честная галерея ({allReviews.length})
+          <Compass className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">База по меркам</span>
+        </button>
+        <button
+          onClick={() => setSubTab('journal')}
+          className={`flex items-center justify-center gap-1 px-2 sm:px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition min-w-0 ${
+            subTab === 'journal'
+              ? 'bg-white text-[#1F1D1B] shadow-xs'
+              : 'text-[#6E675F] hover:text-[#1F1D1B]'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">Статьи и Блог</span>
         </button>
       </div>
 
@@ -665,160 +598,42 @@ export function CatalogView({
         </>
       )}
 
-      {/* SUBTAB 2: COMMUNITY GALLERY */}
-      {subTab === 'community' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium text-[#6E675F]">Фильтр по размеру:</span>
-              <select
-                value={revFilterSize}
-                onChange={(e) => setRevFilterSize(e.target.value)}
-                className="rounded-xl bg-white border border-[#EAE4DC] px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="all">Все размеры</option>
-                {[40, 42, 44, 46, 48, 50, 52, 54, 56].map((sz) => (
-                  <option key={sz} value={String(sz)}>
-                    RU {sz}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <button
-              onClick={() => setShowReviewForm((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#C85A3F] text-white text-xs sm:text-sm font-medium hover:bg-[#B24D34] transition"
-            >
-              {showReviewForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-              Добавить свой отшив
-            </button>
-          </div>
-
-          {showReviewForm && (
-            <form
-              onSubmit={handleAddReview}
-              className="bg-white border border-[#C85A3F]/30 rounded-2xl p-4 space-y-3"
-            >
-              <div className="text-sm font-bold text-[#1F1D1B]">
-                Поделиться отшивом и корректировками
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <input
-                  required
-                  value={revPatternTitle}
-                  onChange={(e) => setRevPatternTitle(e.target.value)}
-                  placeholder="Название выкройки *"
-                  className="rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
-                />
-                <input
-                  value={revAuthor}
-                  onChange={(e) => setRevAuthor(e.target.value)}
-                  placeholder="Ваше имя"
-                  className="rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
-                />
-                <input
-                  value={revFabric}
-                  onChange={(e) => setRevFabric(e.target.value)}
-                  placeholder="Из какой ткани шили?"
-                  className="rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
-                />
-              </div>
-              <textarea
-                required
-                rows={2}
-                value={revAdjustments}
-                onChange={(e) => setRevAdjustments(e.target.value)}
-                placeholder="Как села выкройка? Какие корректировки внесли? *"
-                className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
-                  {[1, 2, 3, 4, 5].map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      onClick={() => setRevRating(n)}
-                      className="p-0.5"
-                    >
-                      <Star
-                        className={`w-5 h-5 ${
-                          n <= revRating ? 'fill-amber-400 text-amber-400' : 'text-[#DDD5C9]'
-                        }`}
-                      />
-                    </button>
-                  ))}
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
-                  >
-                    Сохранить у себя
-                  </button>
-                  {revPatternTitle && revAdjustments && (
-                    <a
-                      href={buildCommunitySubmitUrl({
-                        patternId: 'custom',
-                        patternTitle: revPatternTitle,
-                        author: revAuthor || 'Швея Булавки',
-                        heightCm: measurements.heightCm,
-                        sizeRu: calculateFitAdjustment(allPatterns[0], measurements).bustSize.ru,
-                        fabric: revFabric || 'Не указана',
-                        rating: revRating,
-                        adjustments: revAdjustments,
-                      })}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-[#4B6B58] text-white text-xs font-medium hover:bg-[#3C5848] transition"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      Отправить в общую базу
-                    </a>
-                  )}
-                </div>
-              </div>
-            </form>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {allReviews.map((rev) => (
-              <div
-                key={rev.id}
-                className="bg-white border border-[#EAE4DC] rounded-2xl p-4 space-y-2.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h3 className="font-bold text-sm text-[#1F1D1B]">{rev.patternTitle}</h3>
-                    <div className="text-xs text-[#6E675F] mt-0.5">
-                      {rev.author} · {rev.createdAt}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-0.5 text-amber-500 text-xs font-bold">
-                    <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                    {rev.rating}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5 text-[11px]">
-                  <span className="px-2 py-0.5 rounded-full bg-[#FAF8F5] border border-[#EAE4DC] font-medium">
-                    Рост {rev.heightCm} см
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-[#C85A3F]/10 text-[#C85A3F] font-semibold">
-                    Размер RU {rev.sizeRu}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-[#FAF8F5] border border-[#EAE4DC] text-[#4A453F]">
-                    {rev.fabric}
-                  </span>
-                </div>
-
-                <p className="text-xs text-[#3F3A35] leading-relaxed bg-[#FAF8F5] rounded-xl p-3 border border-[#F0EAE2]">
-                  {rev.adjustments}
-                </p>
-              </div>
-            ))}
-          </div>
-        </div>
+      {/* SUBTAB 2: BASE PATTERN BUILDER */}
+      {subTab === 'builder' && (
+        <BasePatternBuilder
+          measurements={measurements}
+          setMeasurements={setMeasurements}
+          onSaveToProjects={(title, summary, sizeLabel) => {
+            onAdoptPatternToProject(
+              {
+                id: `base-${Date.now()}`,
+                title,
+                excerpt: summary,
+                sourceName: 'Конструктор Булавки',
+                sourceUrl: '',
+                imageUrl: '',
+                language: 'ru',
+                sizeRange: sizeLabel,
+                baseHeightCm: measurements.heightCm,
+                category: title.toLowerCase().includes('юбка')
+                  ? 'skirt'
+                  : title.toLowerCase().includes('свитшот')
+                    ? 'knitwear'
+                    : 'dress',
+                audience: 'women',
+                fabricGroup: title.toLowerCase().includes('свитшот') ? 'knit' : 'woven',
+                difficulty: 'beginner',
+                recommendedMeters: 1.5,
+              },
+              summary,
+              sizeLabel
+            );
+          }}
+        />
       )}
+
+      {/* SUBTAB 3: JOURNAL & PERSONAL BLOG/VLOG */}
+      {subTab === 'journal' && <JournalView measurements={measurements} />}
 
       {/* Fit Adapter Modal */}
       {selectedPattern && selectedFit && (

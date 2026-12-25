@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Sliders, Projector, Layers, ClipboardCheck, Scissors } from 'lucide-react';
+import { Sliders, Projector, Layers, ClipboardCheck } from 'lucide-react';
 import { MachinesView } from './components/MachinesView';
 import { ProjectorView } from './components/ProjectorView';
 import { StashView } from './components/StashView';
@@ -116,9 +116,11 @@ export default function App() {
       <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white border-r border-[#EAE4DC] p-4 justify-between">
         <div className="space-y-6">
           <div className="flex items-center gap-2.5 px-2 pt-1">
-            <div className="w-9 h-9 rounded-xl bg-[#C85A3F] text-white flex items-center justify-center shadow-xs">
-              <Scissors className="w-5 h-5" />
-            </div>
+            <img
+              src="./icon-192.png"
+              alt="Булавка"
+              className="w-10 h-10 rounded-xl shadow-xs object-cover"
+            />
             <div>
               <div className="font-bold text-lg leading-none tracking-tight">Булавка</div>
               <div className="text-[11px] text-[#7B746B] mt-0.5">Швейный ассистент</div>
@@ -156,9 +158,11 @@ export default function App() {
       {/* Mobile Top Bar */}
       <header className="md:hidden sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#EAE4DC] px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg bg-[#C85A3F] text-white flex items-center justify-center">
-            <Scissors className="w-4 h-4" />
-          </div>
+          <img
+            src="./icon-192.png"
+            alt="Булавка"
+            className="w-8 h-8 rounded-lg shadow-2xs object-cover"
+          />
           <span className="font-bold text-base tracking-tight">Булавка</span>
         </div>
         <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#FAF8F5] border border-[#EAE4DC] text-[#6E675F]">

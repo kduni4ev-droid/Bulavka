@@ -146,3 +146,17 @@ export interface UserMeasurements {
   hipsCm: number;
 }
 
+export interface CommunityReview {
+  id: string;
+  patternId: string;
+  patternTitle: string;
+  author: string;
+  heightCm: number;
+  sizeRu: number;
+  fabric: string;
+  rating: number;
+  adjustments: string;
+  createdAt: string;
+}
+
+

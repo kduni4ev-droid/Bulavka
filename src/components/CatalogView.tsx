@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   Ruler,
@@ -10,13 +10,22 @@ import {
   X,
   CheckCircle2,
   Projector,
+  Users,
+  Star,
+  Plus,
+  Globe,
 } from 'lucide-react';
 import bundledData from '../data/parsedPatterns.json';
 import {
+  buildCommunitySubmitUrl,
   calculateFitAdjustment,
+  fetchCommunityReviews,
+  fetchGitHubPatterns,
   fetchLiveOpenPatterns,
 } from '../services/patternCatalog';
+import { useLocalStorage } from '../hooks/useLocalStorage';
 import type {
+  CommunityReview,
   FabricGroup,
   ParsedPattern,
   PatternAudience,
@@ -67,6 +76,8 @@ const AUDIENCE_LABELS: Record<PatternAudience | 'all', string> = {
   unisex: 'Унисекс',
 };
 
+const PAGE_SIZE = 30;
+
 export function CatalogView({
   measurements,
   setMeasurements,
@@ -75,19 +86,49 @@ export function CatalogView({
   onAdoptPatternToProject,
   onOpenProjector,
 }: CatalogViewProps) {
+  const [subTab, setSubTab] = useState<'patterns' | 'community'>('patterns');
+
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<PatternCategory | 'all'>('all');
   const [fabricGroup, setFabricGroup] = useState<FabricGroup | 'all'>('all');
   const [difficulty, setDifficulty] = useState<PatternDifficulty | 'all'>('all');
   const [audience, setAudience] = useState<PatternAudience | 'all'>('all');
   const [langFilter, setLangFilter] = useState<'all' | 'ru' | 'en'>('all');
+  const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
 
   const [showMeasurements, setShowMeasurements] = useState(false);
   const [selectedPattern, setSelectedPattern] = useState<ParsedPattern | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [parsingLive, setParsingLive] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState('');
 
-  // Merge bundled parsed patterns + any freshly parsed live patterns
+  // Community state (GitHub + local user reviews)
+  const [githubReviews, setGithubReviews] = useLocalStorage<CommunityReview[]>(
+    'bulavka_gh_reviews_v1',
+    []
+  );
+  const [localReviews, setLocalReviews] = useLocalStorage<CommunityReview[]>(
+    'bulavka_local_reviews_v1',
+    []
+  );
+  const [showReviewForm, setShowReviewForm] = useState(false);
+  const [revPatternTitle, setRevPatternTitle] = useState('');
+  const [revAuthor, setRevAuthor] = useState('');
+  const [revFabric, setRevFabric] = useState('');
+  const [revAdjustments, setRevAdjustments] = useState('');
+  const [revRating, setRevRating] = useState(5);
+  const [revFilterSize, setRevFilterSize] = useState<string>('all');
+
+  useEffect(() => {
+    fetchCommunityReviews()
+      .then((list) => {
+        if (list.length > 0) setGithubReviews(list);
+      })
+      .catch(() => {
+        // Offline — use cached reviews
+      });
+  }, [setGithubReviews]);
+
   const allPatterns = useMemo(() => {
     const map = new Map<string, ParsedPattern>();
     for (const p of bundledData.patterns as ParsedPattern[]) {
@@ -107,30 +148,100 @@ export function CatalogView({
       if (difficulty !== 'all' && p.difficulty !== difficulty) return false;
       if (audience !== 'all' && p.audience !== audience) return false;
       if (langFilter !== 'all' && p.language !== langFilter) return false;
-      if (q && !p.title.toLowerCase().includes(q) && !p.excerpt.toLowerCase().includes(q) && !p.sourceName.toLowerCase().includes(q)) {
+      if (
+        q &&
+        !p.title.toLowerCase().includes(q) &&
+        !p.excerpt.toLowerCase().includes(q) &&
+        !p.sourceName.toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
     });
   }, [allPatterns, search, category, fabricGroup, difficulty, audience, langFilter]);
 
-  const handleRefreshCatalog = async () => {
+  const displayedPatterns = filtered.slice(0, visibleCount);
+
+  const allReviews = useMemo(() => {
+    const map = new Map<string, CommunityReview>();
+    for (const r of [...localReviews, ...githubReviews]) {
+      map.set(r.id, r);
+    }
+    return Array.from(map.values()).filter(
+      (r) => revFilterSize === 'all' || String(r.sizeRu) === revFilterSize
+    );
+  }, [localReviews, githubReviews, revFilterSize]);
+
+  // 1. Instant sync from GitHub releases/patterns.json + community.json
+  const handleRefreshFromGitHub = async () => {
     setRefreshing(true);
     setRefreshMsg('');
     try {
-      const fresh = await fetchLiveOpenPatterns();
-      if (fresh.length > 0) {
-        setLivePatterns(fresh);
-        setRefreshMsg(`Загружено ${fresh.length} свежих выкроек из открытых каталогов`);
+      const [ghPatterns, ghRevs] = await Promise.all([
+        fetchGitHubPatterns(),
+        fetchCommunityReviews().catch(() => []),
+      ]);
+      if (ghPatterns.length > 0) {
+        setLivePatterns(ghPatterns);
+        setRefreshMsg(`База обновлена с GitHub: ${ghPatterns.length} выкроек`);
       } else {
-        setRefreshMsg('Не удалось получить новые выкройки — используется встроенная база');
+        setRefreshMsg('На GitHub пока нет новых выкроек — используется встроенная база');
       }
+      if (ghRevs.length > 0) setGithubReviews(ghRevs);
     } catch {
-      setRefreshMsg('Нет подключения к интернету — используется оффлайн-база');
+      setRefreshMsg('Нет подключения к сети — используется встроенная оффлайн-база');
     } finally {
       setRefreshing(false);
       setTimeout(() => setRefreshMsg(''), 4000);
     }
+  };
+
+  // 2. Direct in-app live parser from open catalogs (no console needed)
+  const handleLiveParseInApp = async () => {
+    setParsingLive(true);
+    setRefreshMsg('');
+    try {
+      const fresh = await fetchLiveOpenPatterns();
+      if (fresh.length > 0) {
+        setLivePatterns((prev) => {
+          const map = new Map<string, ParsedPattern>();
+          for (const p of prev) map.set(p.id, p);
+          for (const p of fresh) map.set(p.id, p);
+          return Array.from(map.values());
+        });
+        setRefreshMsg(`Спарсено напрямую с открытых сайтов: ${fresh.length} выкроек`);
+      } else {
+        setRefreshMsg('Открытые каталоги не ответили — попробуйте позже');
+      }
+    } catch {
+      setRefreshMsg('Ошибка сети при прямом парсинге');
+    } finally {
+      setParsingLive(false);
+      setTimeout(() => setRefreshMsg(''), 4000);
+    }
+  };
+
+  const handleAddReview = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!revPatternTitle.trim() || !revAdjustments.trim()) return;
+    const fitEst = calculateFitAdjustment(allPatterns[0], measurements);
+    const newRev: CommunityReview = {
+      id: `local-rev-${Date.now()}`,
+      patternId: 'custom',
+      patternTitle: revPatternTitle.trim(),
+      author: revAuthor.trim() || 'Швея Булавки',
+      heightCm: measurements.heightCm,
+      sizeRu: fitEst.bustSize.ru,
+      fabric: revFabric.trim() || 'Ткань не указана',
+      rating: revRating,
+      adjustments: revAdjustments.trim(),
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    setLocalReviews((prev) => [newRev, ...prev]);
+    setRevPatternTitle('');
+    setRevFabric('');
+    setRevAdjustments('');
+    setShowReviewForm(false);
   };
 
   const selectedFit = selectedPattern
@@ -146,32 +257,68 @@ export function CatalogView({
             Открытый каталог выкроек
           </h1>
           <p className="text-sm text-[#6E675F]">
-            Спарсено <strong className="text-[#1F1D1B]">{allPatterns.length} моделей</strong> из открытых баз (Шкатулка, Tiana&apos;s Closet, So Sew Easy, SewModernKids) с подгонкой под ваши мерки
+            В базе <strong className="text-[#1F1D1B]">{allPatterns.length} моделей</strong> из открытых каталогов с подгонкой под ваши мерки
           </p>
         </div>
 
         <div className="flex flex-wrap gap-2">
           <button
             onClick={() => setShowMeasurements((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-sm font-medium transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-medium transition ${
               showMeasurements
                 ? 'bg-[#C85A3F] text-white border-[#C85A3F]'
                 : 'bg-white text-[#1F1D1B] border-[#EAE4DC] hover:border-[#C85A3F]'
             }`}
           >
             <Ruler className="w-4 h-4" />
-            Мои мерки ({measurements.bustCm}/{measurements.waistCm}/{measurements.hipsCm})
+            Мерки ({measurements.bustCm}/{measurements.waistCm}/{measurements.hipsCm})
           </button>
 
           <button
-            onClick={handleRefreshCatalog}
+            onClick={handleRefreshFromGitHub}
             disabled={refreshing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1F1D1B] text-white text-sm font-medium hover:bg-[#36322F] disabled:opacity-60 transition"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs sm:text-sm font-medium hover:bg-[#36322F] disabled:opacity-60 transition"
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-            {refreshing ? 'Парсинг…' : 'Обновить базы'}
+            {refreshing ? 'Загрузка…' : 'Обновить базу'}
+          </button>
+
+          <button
+            onClick={handleLiveParseInApp}
+            disabled={parsingLive}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#EAE4DC] text-[#4A453F] text-xs sm:text-sm font-medium hover:border-[#C85A3F] disabled:opacity-60 transition"
+            title="Спарсить свежие модели напрямую с открытых сайтов"
+          >
+            <Globe className={`w-4 h-4 ${parsingLive ? 'animate-spin text-[#C85A3F]' : ''}`} />
+            {parsingLive ? 'Парсинг…' : 'Спарсить сайты'}
           </button>
         </div>
+      </div>
+
+      {/* Sub-tabs */}
+      <div className="flex gap-1.5 bg-[#EFEAE2] p-1 rounded-xl w-full sm:w-fit">
+        <button
+          onClick={() => setSubTab('patterns')}
+          className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition ${
+            subTab === 'patterns'
+              ? 'bg-white text-[#1F1D1B] shadow-xs'
+              : 'text-[#6E675F] hover:text-[#1F1D1B]'
+          }`}
+        >
+          <Scissors className="w-4 h-4" />
+          Выкройки ({allPatterns.length})
+        </button>
+        <button
+          onClick={() => setSubTab('community')}
+          className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition ${
+            subTab === 'community'
+              ? 'bg-white text-[#1F1D1B] shadow-xs'
+              : 'text-[#6E675F] hover:text-[#1F1D1B]'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          Честная галерея ({allReviews.length})
+        </button>
       </div>
 
       {refreshMsg && (
@@ -189,7 +336,7 @@ export function CatalogView({
                 Ваш профиль мерок для авто-подгонки выкроек
               </h2>
               <p className="text-xs text-[#6E675F]">
-                На основе этих цифр для каждой выкройки рассчитывается нужный размер (RU/EU/US), градация и коррекция роста
+                Для каждой выкройки рассчитывается нужный размер (RU/EU/US), градация и коррекция роста
               </p>
             </div>
             <button onClick={() => setShowMeasurements(false)} className="text-[#6E675F] hover:text-[#1F1D1B]">
@@ -254,189 +401,384 @@ export function CatalogView({
         </div>
       )}
 
-      {/* Filters bar */}
-      <div className="bg-white border border-[#EAE4DC] rounded-2xl p-3.5 space-y-3">
-        <div className="relative">
-          <Search className="w-4 h-4 text-[#8B8379] absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Поиск выкроек: платье, брюки, жакет, блуза, dress, skirt…"
-            className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] text-sm focus:outline-none focus:border-[#C85A3F]"
-          />
-        </div>
+      {/* SUBTAB 1: PATTERNS */}
+      {subTab === 'patterns' && (
+        <>
+          <div className="bg-white border border-[#EAE4DC] rounded-2xl p-3.5 space-y-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#8B8379] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                placeholder="Поиск выкроек: платье, брюки, жакет, блуза, dress, skirt, bag…"
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] text-sm focus:outline-none focus:border-[#C85A3F]"
+              />
+            </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-          <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value as PatternCategory | 'all')}
-            className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-2 text-xs font-medium focus:outline-none focus:border-[#C85A3F]"
-          >
-            {Object.entries(CATEGORY_LABELS).map(([k, label]) => (
-              <option key={k} value={k}>
-                {label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={fabricGroup}
-            onChange={(e) => setFabricGroup(e.target.value as FabricGroup | 'all')}
-            className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-2 text-xs font-medium focus:outline-none focus:border-[#C85A3F]"
-          >
-            {Object.entries(FABRIC_LABELS).map(([k, label]) => (
-              <option key={k} value={k}>
-                {label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={difficulty}
-            onChange={(e) => setDifficulty(e.target.value as PatternDifficulty | 'all')}
-            className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-2 text-xs font-medium focus:outline-none focus:border-[#C85A3F]"
-          >
-            {Object.entries(DIFFICULTY_LABELS).map(([k, label]) => (
-              <option key={k} value={k}>
-                {label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={audience}
-            onChange={(e) => setAudience(e.target.value as PatternAudience | 'all')}
-            className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-2 text-xs font-medium focus:outline-none focus:border-[#C85A3F]"
-          >
-            {Object.entries(AUDIENCE_LABELS).map(([k, label]) => (
-              <option key={k} value={k}>
-                Для кого: {label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={langFilter}
-            onChange={(e) => setLangFilter(e.target.value as 'all' | 'ru' | 'en')}
-            className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-2 text-xs font-medium focus:outline-none focus:border-[#C85A3F] col-span-2 sm:col-span-1"
-          >
-            <option value="all">Все источники</option>
-            <option value="ru">Русские (Шкатулка)</option>
-            <option value="en">Зарубежные (EN)</option>
-          </select>
-        </div>
-
-        <div className="flex items-center justify-between text-xs text-[#7B746B]">
-          <span className="flex items-center gap-1">
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            Найдено моделей: <strong className="text-[#1F1D1B]">{filtered.length}</strong>
-          </span>
-          {(category !== 'all' || fabricGroup !== 'all' || difficulty !== 'all' || audience !== 'all' || langFilter !== 'all' || search) && (
-            <button
-              onClick={() => {
-                setCategory('all');
-                setFabricGroup('all');
-                setDifficulty('all');
-                setAudience('all');
-                setLangFilter('all');
-                setSearch('');
-              }}
-              className="text-[#C85A3F] font-medium hover:underline"
-            >
-              Сбросить фильтры
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Grid of parsed patterns */}
-      {filtered.length === 0 ? (
-        <div className="bg-white border border-dashed border-[#DDD5C9] rounded-2xl p-8 text-center text-sm text-[#6E675F]">
-          По заданным параметрам выкроек не найдено. Попробуйте ослабить фильтры.
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filtered.map((p) => {
-            const fit = calculateFitAdjustment(p, measurements);
-            return (
-              <div
-                key={p.id}
-                className="bg-white border border-[#EAE4DC] rounded-2xl overflow-hidden flex flex-col justify-between shadow-2xs hover:border-[#C85A3F]/50 transition"
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+              <select
+                value={category}
+                onChange={(e) => {
+                  setCategory(e.target.value as PatternCategory | 'all');
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-2 text-xs font-medium focus:outline-none focus:border-[#C85A3F]"
               >
-                <div>
-                  {p.imageUrl ? (
-                    <div className="relative h-44 bg-[#F3ECE3] overflow-hidden">
-                      <img
-                        src={p.imageUrl}
-                        alt={p.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover object-top"
-                      />
-                      <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-black/65 text-white text-[10px] font-medium backdrop-blur-xs">
-                        {p.sourceName}
-                      </span>
-                      <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-white/90 text-[#1F1D1B] text-[10px] font-semibold">
-                        ~{p.recommendedMeters} м
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="h-28 bg-gradient-to-br from-[#F3ECE3] to-[#E7DDD0] p-3 flex items-start justify-between">
-                      <span className="px-2 py-0.5 rounded-full bg-white/90 text-[#1F1D1B] text-[10px] font-medium">
-                        {p.sourceName}
-                      </span>
-                      <span className="text-xs font-semibold text-[#C85A3F]">~{p.recommendedMeters} м</span>
-                    </div>
-                  )}
+                {Object.entries(CATEGORY_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
 
-                  <div className="p-4 space-y-2">
-                    <div className="flex flex-wrap gap-1 text-[10px] font-medium">
-                      <span className="px-2 py-0.5 rounded-md bg-[#FAF8F5] border border-[#EAE4DC] text-[#4A453F]">
-                        {CATEGORY_LABELS[p.category]}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-md bg-[#FAF8F5] border border-[#EAE4DC] text-[#4A453F]">
-                        {FABRIC_LABELS[p.fabricGroup]}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-md bg-[#4B6B58]/10 text-[#2E4839]">
-                        {DIFFICULTY_LABELS[p.difficulty]}
-                      </span>
-                    </div>
+              <select
+                value={fabricGroup}
+                onChange={(e) => {
+                  setFabricGroup(e.target.value as FabricGroup | 'all');
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-2 text-xs font-medium focus:outline-none focus:border-[#C85A3F]"
+              >
+                {Object.entries(FABRIC_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
 
-                    <h3 className="font-bold text-sm text-[#1F1D1B] leading-snug line-clamp-2">
-                      {p.title}
-                    </h3>
+              <select
+                value={difficulty}
+                onChange={(e) => {
+                  setDifficulty(e.target.value as PatternDifficulty | 'all');
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-2 text-xs font-medium focus:outline-none focus:border-[#C85A3F]"
+              >
+                {Object.entries(DIFFICULTY_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
 
-                    {p.audience !== 'kids' && (
-                      <div className="text-[11px] rounded-lg bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-1.5 text-[#3F3A35]">
-                        Ваш размер: <strong className="text-[#C85A3F]">RU {fit.bustSize.ru}</strong> ({fit.bustSize.intl})
-                        {fit.needsGrading && (
-                          <span className="text-amber-700 font-medium"> · нужна градация</span>
+              <select
+                value={audience}
+                onChange={(e) => {
+                  setAudience(e.target.value as PatternAudience | 'all');
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-2 text-xs font-medium focus:outline-none focus:border-[#C85A3F]"
+              >
+                {Object.entries(AUDIENCE_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    Для кого: {label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={langFilter}
+                onChange={(e) => {
+                  setLangFilter(e.target.value as 'all' | 'ru' | 'en');
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-2 text-xs font-medium focus:outline-none focus:border-[#C85A3F] col-span-2 sm:col-span-1"
+              >
+                <option value="all">Все источники</option>
+                <option value="ru">Русские (Шкатулка)</option>
+                <option value="en">Зарубежные (EN)</option>
+              </select>
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-[#7B746B]">
+              <span className="flex items-center gap-1">
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                Найдено моделей: <strong className="text-[#1F1D1B]">{filtered.length}</strong>
+              </span>
+              {(category !== 'all' ||
+                fabricGroup !== 'all' ||
+                difficulty !== 'all' ||
+                audience !== 'all' ||
+                langFilter !== 'all' ||
+                search) && (
+                <button
+                  onClick={() => {
+                    setCategory('all');
+                    setFabricGroup('all');
+                    setDifficulty('all');
+                    setAudience('all');
+                    setLangFilter('all');
+                    setSearch('');
+                    setVisibleCount(PAGE_SIZE);
+                  }}
+                  className="text-[#C85A3F] font-medium hover:underline"
+                >
+                  Сбросить фильтры
+                </button>
+              )}
+            </div>
+          </div>
+
+          {displayedPatterns.length === 0 ? (
+            <div className="bg-white border border-dashed border-[#DDD5C9] rounded-2xl p-8 text-center text-sm text-[#6E675F]">
+              По заданным параметрам выкроек не найдено. Попробуйте ослабить фильтры.
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {displayedPatterns.map((p) => {
+                  const fit = calculateFitAdjustment(p, measurements);
+                  return (
+                    <div
+                      key={p.id}
+                      className="bg-white border border-[#EAE4DC] rounded-2xl overflow-hidden flex flex-col justify-between shadow-2xs hover:border-[#C85A3F]/50 transition"
+                    >
+                      <div>
+                        {p.imageUrl ? (
+                          <div className="relative h-44 bg-[#F3ECE3] overflow-hidden">
+                            <img
+                              src={p.imageUrl}
+                              alt={p.title}
+                              loading="lazy"
+                              className="w-full h-full object-cover object-top"
+                            />
+                            <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-black/65 text-white text-[10px] font-medium backdrop-blur-xs">
+                              {p.sourceName}
+                            </span>
+                            <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-white/90 text-[#1F1D1B] text-[10px] font-semibold">
+                              ~{p.recommendedMeters} м
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="h-28 bg-gradient-to-br from-[#F3ECE3] to-[#E7DDD0] p-3 flex items-start justify-between">
+                            <span className="px-2 py-0.5 rounded-full bg-white/90 text-[#1F1D1B] text-[10px] font-medium">
+                              {p.sourceName}
+                            </span>
+                            <span className="text-xs font-semibold text-[#C85A3F]">~{p.recommendedMeters} м</span>
+                          </div>
                         )}
+
+                        <div className="p-4 space-y-2">
+                          <div className="flex flex-wrap gap-1 text-[10px] font-medium">
+                            <span className="px-2 py-0.5 rounded-md bg-[#FAF8F5] border border-[#EAE4DC] text-[#4A453F]">
+                              {CATEGORY_LABELS[p.category]}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-[#FAF8F5] border border-[#EAE4DC] text-[#4A453F]">
+                              {FABRIC_LABELS[p.fabricGroup]}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-[#4B6B58]/10 text-[#2E4839]">
+                              {DIFFICULTY_LABELS[p.difficulty]}
+                            </span>
+                          </div>
+
+                          <h3 className="font-bold text-sm text-[#1F1D1B] leading-snug line-clamp-2">
+                            {p.title}
+                          </h3>
+
+                          {p.audience !== 'kids' && (
+                            <div className="text-[11px] rounded-lg bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-1.5 text-[#3F3A35]">
+                              Ваш размер: <strong className="text-[#C85A3F]">RU {fit.bustSize.ru}</strong> ({fit.bustSize.intl})
+                              {fit.needsGrading && (
+                                <span className="text-amber-700 font-medium"> · градация</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    )}
+
+                      <div className="px-4 pb-4 flex gap-2">
+                        <button
+                          onClick={() => setSelectedPattern(p)}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
+                        >
+                          <Ruler className="w-3.5 h-3.5" />
+                          Подогнать под себя
+                        </button>
+                        <a
+                          href={p.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-2 rounded-xl border border-[#EAE4DC] text-[#4A453F] hover:border-[#C85A3F] hover:text-[#C85A3F] transition"
+                          title="Открыть источник PDF"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {visibleCount < filtered.length && (
+                <div className="text-center pt-2">
+                  <button
+                    onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+                    className="px-6 py-2.5 rounded-xl bg-white border border-[#DDD5C9] text-sm font-medium text-[#1F1D1B] hover:border-[#C85A3F] transition"
+                  >
+                    Показать ещё ({filtered.length - visibleCount} осталось)
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </>
+      )}
+
+      {/* SUBTAB 2: COMMUNITY GALLERY */}
+      {subTab === 'community' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-[#6E675F]">Фильтр по размеру:</span>
+              <select
+                value={revFilterSize}
+                onChange={(e) => setRevFilterSize(e.target.value)}
+                className="rounded-xl bg-white border border-[#EAE4DC] px-2.5 py-1.5 text-xs font-medium"
+              >
+                <option value="all">Все размеры</option>
+                {[40, 42, 44, 46, 48, 50, 52, 54, 56].map((sz) => (
+                  <option key={sz} value={String(sz)}>
+                    RU {sz}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              onClick={() => setShowReviewForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#C85A3F] text-white text-xs sm:text-sm font-medium hover:bg-[#B24D34] transition"
+            >
+              {showReviewForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+              Добавить свой отшив
+            </button>
+          </div>
+
+          {showReviewForm && (
+            <form
+              onSubmit={handleAddReview}
+              className="bg-white border border-[#C85A3F]/30 rounded-2xl p-4 space-y-3"
+            >
+              <div className="text-sm font-bold text-[#1F1D1B]">
+                Поделиться отшивом и корректировками
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input
+                  required
+                  value={revPatternTitle}
+                  onChange={(e) => setRevPatternTitle(e.target.value)}
+                  placeholder="Название выкройки *"
+                  className="rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
+                />
+                <input
+                  value={revAuthor}
+                  onChange={(e) => setRevAuthor(e.target.value)}
+                  placeholder="Ваше имя"
+                  className="rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
+                />
+                <input
+                  value={revFabric}
+                  onChange={(e) => setRevFabric(e.target.value)}
+                  placeholder="Из какой ткани шили?"
+                  className="rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
+                />
+              </div>
+              <textarea
+                required
+                rows={2}
+                value={revAdjustments}
+                onChange={(e) => setRevAdjustments(e.target.value)}
+                placeholder="Как села выкройка? Какие корректировки внесли? *"
+                className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setRevRating(n)}
+                      className="p-0.5"
+                    >
+                      <Star
+                        className={`w-5 h-5 ${
+                          n <= revRating ? 'fill-amber-400 text-amber-400' : 'text-[#DDD5C9]'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
+                  >
+                    Сохранить у себя
+                  </button>
+                  {revPatternTitle && revAdjustments && (
+                    <a
+                      href={buildCommunitySubmitUrl({
+                        patternId: 'custom',
+                        patternTitle: revPatternTitle,
+                        author: revAuthor || 'Швея Булавки',
+                        heightCm: measurements.heightCm,
+                        sizeRu: calculateFitAdjustment(allPatterns[0], measurements).bustSize.ru,
+                        fabric: revFabric || 'Не указана',
+                        rating: revRating,
+                        adjustments: revAdjustments,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-[#4B6B58] text-white text-xs font-medium hover:bg-[#3C5848] transition"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Отправить в общую базу
+                    </a>
+                  )}
+                </div>
+              </div>
+            </form>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {allReviews.map((rev) => (
+              <div
+                key={rev.id}
+                className="bg-white border border-[#EAE4DC] rounded-2xl p-4 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="font-bold text-sm text-[#1F1D1B]">{rev.patternTitle}</h3>
+                    <div className="text-xs text-[#6E675F] mt-0.5">
+                      {rev.author} · {rev.createdAt}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-0.5 text-amber-500 text-xs font-bold">
+                    <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                    {rev.rating}
                   </div>
                 </div>
 
-                <div className="px-4 pb-4 flex gap-2">
-                  <button
-                    onClick={() => setSelectedPattern(p)}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
-                  >
-                    <Ruler className="w-3.5 h-3.5" />
-                    Подогнать под себя
-                  </button>
-                  <a
-                    href={p.sourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="p-2 rounded-xl border border-[#EAE4DC] text-[#4A453F] hover:border-[#C85A3F] hover:text-[#C85A3F] transition"
-                    title="Открыть источник PDF"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                  </a>
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  <span className="px-2 py-0.5 rounded-full bg-[#FAF8F5] border border-[#EAE4DC] font-medium">
+                    Рост {rev.heightCm} см
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-[#C85A3F]/10 text-[#C85A3F] font-semibold">
+                    Размер RU {rev.sizeRu}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-[#FAF8F5] border border-[#EAE4DC] text-[#4A453F]">
+                    {rev.fabric}
+                  </span>
                 </div>
+
+                <p className="text-xs text-[#3F3A35] leading-relaxed bg-[#FAF8F5] rounded-xl p-3 border border-[#F0EAE2]">
+                  {rev.adjustments}
+                </p>
               </div>
-            );
-          })}
+            ))}
+          </div>
         </div>
       )}
 
@@ -465,7 +807,6 @@ export function CatalogView({
               <p className="text-xs text-[#6E675F]">{selectedPattern.excerpt}</p>
             )}
 
-            {/* Size matrix */}
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-2.5">
                 <div className="text-[10px] uppercase text-[#7B746B]">Грудь ({measurements.bustCm})</div>
@@ -490,7 +831,6 @@ export function CatalogView({
               </div>
             </div>
 
-            {/* Grading & Height adjustments */}
             <div className="space-y-2.5">
               <div className="rounded-xl bg-amber-50/80 border border-amber-200 p-3 text-xs text-amber-950 space-y-1">
                 <div className="font-semibold flex items-center gap-1.5">
@@ -520,7 +860,6 @@ export function CatalogView({
               </div>
             </div>
 
-            {/* Actions */}
             <div className="space-y-2 pt-1">
               <a
                 href={selectedPattern.sourceUrl}

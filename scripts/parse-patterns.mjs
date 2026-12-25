@@ -20,15 +20,13 @@ function decodeHtml(str = '') {
 function classifyPattern(title, text, defaultAudience = 'women') {
   const hay = `${title} ${text}`.toLowerCase();
 
-  // Audience
   let audience = defaultAudience;
   if (/детск|ребенк|малыш|девочк|мальчик|kids|toddler|baby|girl|boy|child/.test(hay)) {
     audience = 'kids';
-  } else if (/мужск|унисекс|unisex|men/.test(hay)) {
+  } else if (/мужск|унисекс|unisex|men\b/.test(hay)) {
     audience = 'unisex';
   }
 
-  // Category
   let category = 'top';
   if (/платье|сарафан|dress|gown|sundress|slip dress/.test(hay)) {
     category = 'dress';
@@ -46,7 +44,6 @@ function classifyPattern(title, text, defaultAudience = 'women') {
     category = 'top';
   }
 
-  // Fabric group
   let fabricGroup = 'woven';
   if (/трикотаж|футер|кулирк|интерлок|кашкорсе|джерси|knit|jersey|fleece|french terry|stretch|rib|spandex/.test(hay)) {
     fabricGroup = 'knit';
@@ -56,7 +53,6 @@ function classifyPattern(title, text, defaultAudience = 'women') {
     fabricGroup = 'heavy';
   }
 
-  // Difficulty
   let difficulty = 'intermediate';
   if (/новичк|прост|легк|базов|beginner|easy|simple|quick|basic/.test(hay)) {
     difficulty = 'beginner';
@@ -66,7 +62,6 @@ function classifyPattern(title, text, defaultAudience = 'women') {
     difficulty = 'beginner';
   }
 
-  // Estimated fabric consumption (m)
   const consumptionMap = {
     dress: 2.0,
     top: 1.3,
@@ -86,15 +81,38 @@ function classifyPattern(title, text, defaultAudience = 'women') {
   };
 }
 
-async function parseTianasCloset(limit = 40) {
-  const url = `https://tianascloset.com/index.php/wp-json/wp/v2/posts?per_page=${limit}&_embed`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'BulavkaPatternParser/1.0' } });
-  if (!res.ok) throw new Error(`TianasCloset HTTP ${res.status}`);
-  const posts = await res.json();
+async function fetchWpPages(baseApiUrl, maxPages, perPage, mapper) {
+  const collected = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const sep = baseApiUrl.includes('?') ? '&' : '?';
+    const url = `${baseApiUrl}${sep}per_page=${perPage}&page=${page}&_embed`;
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': 'BulavkaPatternParser/1.0' } });
+      if (!res.ok) break;
+      const posts = await res.json();
+      if (!Array.isArray(posts) || posts.length === 0) break;
+      for (const p of posts) {
+        const item = mapper(p);
+        if (item) collected.push(item);
+      }
+      if (posts.length < perPage) break;
+    } catch {
+      break;
+    }
+  }
+  return collected;
+}
 
-  return posts
-    .map((p) => {
-      const title = decodeHtml(p.title?.rendered || '').replace(/\s*[–-]\s*(free\s+)?pdf\s+sewing\s+pattern.*$/i, '').trim();
+async function parseTianasCloset() {
+  return fetchWpPages(
+    'https://tianascloset.com/index.php/wp-json/wp/v2/posts',
+    3,
+    80,
+    (p) => {
+      const title = decodeHtml(p.title?.rendered || '')
+        .replace(/\s*[–-]\s*(free\s+)?pdf\s+sewing\s+pattern.*$/i, '')
+        .trim();
+      if (title.length < 4) return null;
       const excerpt = decodeHtml(p.excerpt?.rendered || '').slice(0, 180);
       const imageUrl =
         p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
@@ -113,19 +131,50 @@ async function parseTianasCloset(limit = 40) {
         baseHeightCm: 168,
         ...meta,
       };
-    })
-    .filter((p) => p.title.length > 3);
+    }
+  );
 }
 
-async function parseSewModernKids(limit = 25) {
-  const url = `https://sewmodernkids.com/wp-json/wp/v2/posts?per_page=${limit}&_embed`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'BulavkaPatternParser/1.0' } });
-  if (!res.ok) throw new Error(`SewModernKids HTTP ${res.status}`);
-  const posts = await res.json();
-
-  return posts
-    .map((p) => {
+async function parseSoSewEasy() {
+  return fetchWpPages(
+    'https://so-sew-easy.com/wp-json/wp/v2/posts?search=free+pattern',
+    2,
+    50,
+    (p) => {
       const title = decodeHtml(p.title?.rendered || '');
+      if (!/pattern|dress|skirt|bag|top|pants|tote|apron|shirt|shorts|tunic|jacket/i.test(title)) {
+        return null;
+      }
+      const excerpt = decodeHtml(p.excerpt?.rendered || '').slice(0, 180);
+      const imageUrl =
+        p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
+        p._embedded?.['wp:featuredmedia']?.[0]?.source_url ||
+        '';
+      const meta = classifyPattern(title, excerpt, 'women');
+      return {
+        id: `sse-${p.id}`,
+        title,
+        excerpt,
+        sourceName: 'So Sew Easy',
+        sourceUrl: p.link,
+        imageUrl,
+        language: 'en',
+        sizeRange: 'XS – 3XL (RU 40–56)',
+        baseHeightCm: 168,
+        ...meta,
+      };
+    }
+  );
+}
+
+async function parseSewModernKids() {
+  return fetchWpPages(
+    'https://sewmodernkids.com/wp-json/wp/v2/posts',
+    2,
+    50,
+    (p) => {
+      const title = decodeHtml(p.title?.rendered || '');
+      if (!/pattern|выкройк/i.test(title) || title.length < 5) return null;
       const excerpt = decodeHtml(p.excerpt?.rendered || '').slice(0, 180);
       const imageUrl =
         p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
@@ -145,109 +194,98 @@ async function parseSewModernKids(limit = 25) {
         ...meta,
         audience: 'kids',
       };
-    })
-    .filter((p) => /pattern|выкройк/i.test(p.title) && p.title.length > 5);
+    }
+  );
 }
 
-async function parseShkatulka() {
+async function parseShkatulka(maxPages = 8) {
   const baseUrl = 'https://materials.tell4all.ru';
-  const url = `${baseUrl}/category/vykrojki/besplatnye-vykrojki/`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' } });
-  if (!res.ok) throw new Error(`Shkatulka HTTP ${res.status}`);
-  const html = await res.text();
-
   const items = [];
   const seen = new Set();
 
-  // Match absolute or relative pattern links
-  const linkRegex = /<a[^>]+href="(?:https?:\/\/materials\.tell4all\.ru)?(\/[^"#?]*vykro[^"#?]*\/)"[^>]*>([\s\S]*?)<\/a>/gi;
-  let match;
-  while ((match = linkRegex.exec(html)) !== null) {
-    const relPath = match[1];
-    if (relPath.startsWith('/category/') || relPath.startsWith('/tag/')) continue;
-    const sourceUrl = `${baseUrl}${relPath}`;
-    const inner = match[2];
-    const textTitle = decodeHtml(inner);
-    const imgInLink = inner.match(/<img[^>]+(?:data-src|src)="([^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i);
+  for (let page = 1; page <= maxPages; page++) {
+    const url =
+      page === 1
+        ? `${baseUrl}/category/vykrojki/besplatnye-vykrojki/`
+        : `${baseUrl}/category/vykrojki/besplatnye-vykrojki/page/${page}/`;
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+      });
+      if (!res.ok) break;
+      const html = await res.text();
 
-    if (seen.has(sourceUrl)) {
-      const existing = items.find((it) => it.sourceUrl === sourceUrl);
-      if (existing) {
-        if (textTitle.length > existing.title.length && textTitle.length <= 120) {
-          existing.title = textTitle;
-          Object.assign(existing, classifyPattern(textTitle, textTitle, 'women'));
+      const linkRegex =
+        /<a[^>]+href="(?:https?:\/\/materials\.tell4all\.ru)?(\/[^"#?]*vykro[^"#?]*\/)"[^>]*>([\s\S]*?)<\/a>/gi;
+      let match;
+      let addedOnPage = 0;
+
+      while ((match = linkRegex.exec(html)) !== null) {
+        const relPath = match[1];
+        if (relPath.startsWith('/category/') || relPath.startsWith('/tag/')) continue;
+        const sourceUrl = `${baseUrl}${relPath}`;
+        const inner = match[2];
+        const textTitle = decodeHtml(inner);
+        const imgInLink = inner.match(/<img[^>]+(?:data-src|src)="([^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i);
+
+        if (seen.has(sourceUrl)) {
+          const existing = items.find((it) => it.sourceUrl === sourceUrl);
+          if (existing) {
+            if (textTitle.length > existing.title.length && textTitle.length <= 120) {
+              existing.title = textTitle;
+              Object.assign(existing, classifyPattern(textTitle, textTitle, 'women'));
+            }
+            if (!existing.imageUrl && imgInLink) {
+              existing.imageUrl = imgInLink[1].startsWith('http')
+                ? imgInLink[1]
+                : `${baseUrl}${imgInLink[1]}`;
+            }
+          }
+          continue;
         }
-        if (!existing.imageUrl && imgInLink) {
-          existing.imageUrl = imgInLink[1].startsWith('http') ? imgInLink[1] : `${baseUrl}${imgInLink[1]}`;
-        }
+
+        const windowHtml = html.slice(Math.max(0, match.index - 400), match.index + 500);
+        const nearImg =
+          imgInLink ||
+          windowHtml.match(/<img[^>]+(?:data-src|src)="([^"]+\/uploads\/[^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i);
+        const rawImg = nearImg ? nearImg[1] : '';
+        const imageUrl = rawImg ? (rawImg.startsWith('http') ? rawImg : `${baseUrl}${rawImg}`) : '';
+
+        const title = textTitle.length >= 6 && textTitle.length <= 120 ? textTitle : '';
+        if (!title || !/[а-яё]/i.test(title)) continue;
+
+        seen.add(sourceUrl);
+        addedOnPage++;
+        const meta = classifyPattern(title, windowHtml.slice(0, 300), 'women');
+        items.push({
+          id: `shkatulka-${items.length + 1}`,
+          title,
+          excerpt: 'Бесплатная выкройка в PDF из открытого каталога «Шкатулка» (с припусками и инструкцией).',
+          sourceName: 'Шкатулка (RU)',
+          sourceUrl,
+          imageUrl,
+          language: 'ru',
+          sizeRange: meta.audience === 'kids' ? 'Рост 86–146' : 'RU 40–56 (рост 164–170)',
+          baseHeightCm: meta.audience === 'kids' ? 116 : 168,
+          ...meta,
+        });
       }
-      continue;
+
+      if (addedOnPage === 0) break;
+    } catch {
+      break;
     }
-
-    const windowHtml = html.slice(Math.max(0, match.index - 400), match.index + 500);
-    const nearImg = imgInLink || windowHtml.match(/<img[^>]+(?:data-src|src)="([^"]+\/uploads\/[^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i);
-    const rawImg = nearImg ? nearImg[1] : '';
-    const imageUrl = rawImg ? (rawImg.startsWith('http') ? rawImg : `${baseUrl}${rawImg}`) : '';
-
-    const title = textTitle.length >= 6 && textTitle.length <= 120 ? textTitle : '';
-    if (!title || !/[а-яё]/i.test(title)) continue;
-
-    seen.add(sourceUrl);
-    const meta = classifyPattern(title, windowHtml.slice(0, 300), 'women');
-    items.push({
-      id: `shkatulka-${items.length + 1}`,
-      title,
-      excerpt: 'Бесплатная выкройка в PDF из открытого каталога «Шкатулка» (с припусками и инструкцией).',
-      sourceName: 'Шкатулка (RU)',
-      sourceUrl,
-      imageUrl,
-      language: 'ru',
-      sizeRange: meta.audience === 'kids' ? 'Рост 86–146' : 'RU 40–56 (рост 164–170)',
-      baseHeightCm: meta.audience === 'kids' ? 116 : 168,
-      ...meta,
-    });
   }
   return items;
-}
-
-async function parseSoSewEasy(limit = 35) {
-  const url = `https://so-sew-easy.com/wp-json/wp/v2/posts?per_page=${limit}&search=free+pattern&_embed`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'BulavkaPatternParser/1.0' } });
-  if (!res.ok) throw new Error(`SoSewEasy HTTP ${res.status}`);
-  const posts = await res.json();
-
-  return posts
-    .map((p) => {
-      const title = decodeHtml(p.title?.rendered || '');
-      const excerpt = decodeHtml(p.excerpt?.rendered || '').slice(0, 180);
-      const imageUrl =
-        p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
-        p._embedded?.['wp:featuredmedia']?.[0]?.source_url ||
-        '';
-      const meta = classifyPattern(title, excerpt, 'women');
-      return {
-        id: `sse-${p.id}`,
-        title,
-        excerpt,
-        sourceName: 'So Sew Easy',
-        sourceUrl: p.link,
-        imageUrl,
-        language: 'en',
-        sizeRange: 'XS – 3XL (RU 40–56)',
-        baseHeightCm: 168,
-        ...meta,
-      };
-    })
-    .filter((p) => /pattern|dress|skirt|bag|top|pants|tote|apron|shirt|shorts/i.test(p.title));
 }
 
 async function main() {
   const results = [];
   const sources = [
-    ['Шкатулка (RU)', parseShkatulka],
-    ["Tiana's Closet", () => parseTianasCloset(45)],
-    ['So Sew Easy', () => parseSoSewEasy(35)],
-    ['SewModernKids', () => parseSewModernKids(25)],
+    ['Шкатулка (RU)', () => parseShkatulka(8)],
+    ["Tiana's Closet", parseTianasCloset],
+    ['So Sew Easy', parseSoSewEasy],
+    ['SewModernKids', parseSewModernKids],
   ];
 
   for (const [name, fn] of sources) {
@@ -260,14 +298,24 @@ async function main() {
     }
   }
 
-  const outPath = path.resolve('src/data/parsedPatterns.json');
+  // Deduplicate by id
+  const uniqueMap = new Map();
+  for (const r of results) {
+    if (!uniqueMap.has(r.id)) uniqueMap.set(r.id, r);
+  }
+  const uniqueList = Array.from(uniqueMap.values());
+
   const payload = {
     updatedAt: new Date().toISOString(),
-    total: results.length,
-    patterns: results,
+    total: uniqueList.length,
+    patterns: uniqueList,
   };
-  await fs.writeFile(outPath, JSON.stringify(payload, null, 2), 'utf-8');
-  console.log(`Saved ${results.length} patterns to ${outPath}`);
+
+  const jsonStr = JSON.stringify(payload, null, 2);
+  await fs.writeFile(path.resolve('src/data/parsedPatterns.json'), jsonStr, 'utf-8');
+  await fs.mkdir(path.resolve('releases'), { recursive: true });
+  await fs.writeFile(path.resolve('releases/patterns.json'), jsonStr, 'utf-8');
+  console.log(`Saved ${uniqueList.length} patterns to src/data/parsedPatterns.json and releases/patterns.json`);
 }
 
 main();

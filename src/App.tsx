@@ -118,7 +118,7 @@ export default function App() {
   );
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState<string>('0.2.0');
+  const [appVersion, setAppVersion] = useState<string>('0.3.0');
   const [updateInfo, setUpdateInfo] = useState<ReleaseInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);

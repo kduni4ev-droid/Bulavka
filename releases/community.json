@@ -1,0 +1,41 @@
+{
+  "updatedAt": "2026-12-25",
+  "reviews": [
+    {
+      "id": "comm-1",
+      "patternId": "shkatulka-1",
+      "patternTitle": "Платье свободного силуэта (Шкатулка)",
+      "author": "Анна К.",
+      "heightCm": 162,
+      "sizeRu": 46,
+      "fabric": "Лён 100% (180 г/м²)",
+      "rating": 5,
+      "adjustments": "Укоротила длину юбки на 4 см под свой рост 162. По груди и плечам село идеально без переделок.",
+      "createdAt": "2026-12-21"
+    },
+    {
+      "id": "comm-2",
+      "patternId": "tiana-1",
+      "patternTitle": "Alesia tie neck midi dress",
+      "author": "Марина С.",
+      "heightCm": 172,
+      "sizeRu": 44,
+      "fabric": "Вискозный штапель",
+      "rating": 5,
+      "adjustments": "Совместила верх S (44) и бёдра M (46). Удлинила лиф на 1.5 см. Обязательно проклеивайте обтачку тонким нитепрошивным дублерином!",
+      "createdAt": "2026-12-23"
+    },
+    {
+      "id": "comm-3",
+      "patternId": "shkatulka-2",
+      "patternTitle": "Базовая трикотажная модель (Шкатулка)",
+      "author": "Ольга В.",
+      "heightCm": 168,
+      "sizeRu": 48,
+      "fabric": "Футер 2-нитка с лайкрой",
+      "rating": 4,
+      "adjustments": "Прибавила 2 см к длине рукава. Шила на оверлоке Juki 654DE с дифференциалом 1.3 — никакой волны по шву.",
+      "createdAt": "2026-12-24"
+    }
+  ]
+}

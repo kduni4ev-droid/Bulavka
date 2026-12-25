@@ -1,11 +1,17 @@
-import { useState } from 'react';
-import { Sliders, Projector, Layers, ClipboardCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Sliders, Projector, Layers, ClipboardCheck, RefreshCw } from 'lucide-react';
 import { MachinesView } from './components/MachinesView';
 import { ProjectorView } from './components/ProjectorView';
 import { StashView } from './components/StashView';
 import { ProjectsView } from './components/ProjectsView';
+import { UpdateModal } from './components/UpdateModal';
 import { useLocalStorage } from './hooks/useLocalStorage';
 import { PROJECT_TEMPLATES } from './data/glossary';
+import {
+  checkForUpdates,
+  getCurrentAppVersion,
+  type ReleaseInfo,
+} from './services/updater';
 import type { UserMachine, StashItem, SewingProject } from './types';
 
 type MainTab = 'machines' | 'projector' | 'stash' | 'projects';
@@ -88,6 +94,48 @@ export default function App() {
     DEFAULT_PROJECTS
   );
 
+  // Auto-updater state
+  const [appVersion, setAppVersion] = useState<string>('0.1.0');
+  const [updateInfo, setUpdateInfo] = useState<ReleaseInfo | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateToast, setUpdateToast] = useState<string>('');
+
+  useEffect(() => {
+    getCurrentAppVersion().then(setAppVersion);
+    // Silent update check on startup
+    checkForUpdates()
+      .then((info) => {
+        setUpdateInfo(info);
+        if (info.hasUpdate) {
+          setShowUpdateModal(true);
+        }
+      })
+      .catch(() => {
+        // Offline or network unavailable — ignore silently
+      });
+  }, []);
+
+  const handleManualUpdateCheck = async () => {
+    setCheckingUpdate(true);
+    setUpdateToast('');
+    try {
+      const info = await checkForUpdates();
+      setUpdateInfo(info);
+      if (info.hasUpdate) {
+        setShowUpdateModal(true);
+      } else {
+        setUpdateToast(`Установлена последняя версия (v${info.currentVersion})`);
+        setTimeout(() => setUpdateToast(''), 3500);
+      }
+    } catch {
+      setUpdateToast('Нет сети — проверка обновлений недоступна');
+      setTimeout(() => setUpdateToast(''), 3500);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
   const handleStartProjectFromStash = (item: StashItem) => {
     const isKnit = item.fabricId === 'kulirka' || item.fabricId === 'futer-3';
     const tpl = isKnit ? PROJECT_TEMPLATES.sweatshirt : PROJECT_TEMPLATES.dress;
@@ -149,9 +197,25 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-3 text-xs text-[#6E675F]">
-          <div className="font-semibold text-[#1F1D1B] mb-0.5">Прототип v0.1</div>
-          Работает 100% оффлайн. Все данные сохраняются локально на устройстве.
+        <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-3 text-xs text-[#6E675F] space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-[#1F1D1B]">Версия v{appVersion}</span>
+            {updateInfo?.hasUpdate && (
+              <span className="px-1.5 py-0.5 rounded-full bg-[#C85A3F] text-white text-[10px] font-semibold">
+                v{updateInfo.latestVersion}
+              </span>
+            )}
+          </div>
+          <p>Работает 100% оффлайн. Все данные хранятся на устройстве.</p>
+          <button
+            onClick={handleManualUpdateCheck}
+            disabled={checkingUpdate}
+            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-white border border-[#DDD5C9] text-[#1F1D1B] font-medium hover:border-[#C85A3F] disabled:opacity-60 transition"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+            {checkingUpdate ? 'Проверяю…' : 'Проверить обновления'}
+          </button>
+          {updateToast && <div className="text-[11px] text-[#4B6B58] font-medium">{updateToast}</div>}
         </div>
       </aside>
 
@@ -165,10 +229,25 @@ export default function App() {
           />
           <span className="font-bold text-base tracking-tight">Булавка</span>
         </div>
-        <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#FAF8F5] border border-[#EAE4DC] text-[#6E675F]">
-          Оффлайн v0.1
-        </span>
+        <button
+          onClick={handleManualUpdateCheck}
+          disabled={checkingUpdate}
+          className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full border transition ${
+            updateInfo?.hasUpdate
+              ? 'bg-[#C85A3F] text-white border-[#C85A3F]'
+              : 'bg-[#FAF8F5] border-[#EAE4DC] text-[#6E675F]'
+          }`}
+        >
+          <RefreshCw className={`w-3 h-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
+          {updateInfo?.hasUpdate ? `Обновить до v${updateInfo.latestVersion}` : `v${appVersion}`}
+        </button>
       </header>
+
+      {updateToast && (
+        <div className="md:hidden fixed top-16 inset-x-4 z-40 rounded-xl bg-[#1F1D1B] text-white text-xs text-center py-2 px-3 shadow-lg">
+          {updateToast}
+        </div>
+      )}
 
       {/* Main Content */}
       <main className="flex-1 md:pl-64 pb-24 md:pb-8">
@@ -209,6 +288,10 @@ export default function App() {
           })}
         </div>
       </nav>
+      {/* Update Modal */}
+      {showUpdateModal && (
+        <UpdateModal release={updateInfo} onClose={() => setShowUpdateModal(false)} />
+      )}
     </div>
   );
 }

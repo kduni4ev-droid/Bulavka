@@ -1,32 +1,94 @@
-# React + TypeScript + Vite
+<div align="center">
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+<img src="public/icon-192.png" alt="Булавка" width="120" height="120" />
 
-Currently, two official plugins are available:
+# Булавка (Bulavka)
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+**Швейный ассистент полного цикла для Android и Web — работает 100% оффлайн**
 
-## React Compiler
+[![Версия](https://img.shields.io/badge/версия-v0.3.0-C85A3F?style=for-the-badge)](releases/version.json)
+[![Android](https://img.shields.io/badge/Android-APK%205%20MB-4B6B58?style=for-the-badge&logo=android&logoColor=white)](https://raw.githubusercontent.com/kduni4ev-droid/Bulavka/main/releases/Bulavka.apk)
+[![Выкройки](https://img.shields.io/badge/выкроек%20в%20базе-397-1F1D1B?style=for-the-badge)](releases/patterns.json)
+[![Оффлайн](https://img.shields.io/badge/режим-100%25%20Оффлайн-6E675F?style=for-the-badge)](#возможности)
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+<br />
 
-## Expanding the Oxlint configuration
+### 📥 Скачать приложение на Android
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
+<a href="https://raw.githubusercontent.com/kduni4ev-droid/Bulavka/main/releases/Bulavka.apk">
+  <img src="https://img.shields.io/badge/СКАЧАТЬ_BULAVKA.APK_(v0.3.0)-C85A3F?style=for-the-badge&logo=android&logoColor=white" alt="Скачать Bulavka.apk" height="44" />
+</a>
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+<sub>Прямая ссылка на подписанный релизный APK · Обновления приходят автоматически прямо внутри приложения</sub>
+
+</div>
+
+---
+
+## 📱 Как установить на телефон
+
+1. Нажмите кнопку **«Скачать Bulavka.apk»** выше прямо с телефона.
+2. Откройте скачанный файл `Bulavka.apk` и нажмите **«Установить»** (если Android спросит, разрешите установку из браузера).
+3. Готово! При выходе новых версий приложение **само предложит обновиться**, скачает свежий APK с прогресс-баром и запустит обновление поверх старой версии без потери ваших данных.
+
+---
+
+## ✨ Возможности
+
+### 1. Открытый каталог выкроек + Подгонка под мерки
+- **397 реальных выкроек** из открытых баз (*Шкатулка, Tiana's Closet, So Sew Easy, SewModernKids*) — работают даже без интернета.
+- Фильтры по категории (платья, блузы, юбки, брюки, худи, жакеты, аксессуары), типу ткани, сложности, аудитории и языку + поиск.
+- **Профиль мерок (Рост, ОГ, ОТ, ОБ):** для каждой выкройки автоматически рассчитываются размеры **RU / EU / US / INT**, план совмещения размеров (градации) при нестандартной фигуре, коррекция длины лифа/рукава/низа под ваш рост и рекомендуемые припуски.
+- **Обновление базы в один тап** прямо в приложении (с GitHub или прямым парсингом открытых сайтов).
+
+### 2. Честная галерея (Комьюнити)
+- Отзывы и реальные отшивы с указанием роста, размера RU, ткани и внесённых корректировок посадки.
+- Фильтр по размеру и возможность добавить свой отзыв и отправить его в общую базу.
+
+### 3. Машинки, калькулятор настроек и диагностика строчки
+- **Калькулятор «Машина + Ткань»:** подбирает иглу, нитки, натяжение (или 4 диска оверлока + дифференциал), лапку, порядок заправки и советы по ВТО для популярных моделей (*Janome, Brother, Juki, Singer, Bernina*).
+- **Интерактивная диагностика по симптомам:** пошаговый чек-лист исправления проблем («борода» снизу, пропуски на трикотаже, волна на оверлоке, лесенка в шве и др.).
+- **Мой гараж:** учёт вашей техники и трекер ресурса иглы (напоминание каждые 8 часов шитья).
+
+### 4. Режим Проектора PDF (раскрой без бумаги)
+- Открывает любые локальные PDF-выкройки (`A0 / A4`) прямо на устройстве.
+- Встроенная **калибровочная сетка 10×10 см**, точный масштаб (шаг `0.5%`), **инверсия цветов** (белые линии на чёрном фоне для тёмных тканей), поворот на 90°, зеркальное отражение и полноэкранный режим.
+
+### 5. Склад тканей («Анти-хомяк») и Навигатор пошива
+- Учёт отрезов с фото, метражом, шириной, статусом декатировки и подсказками, на какую вещь хватит этого отреза.
+- Пошаговые чек-листы проектов пошива (с готовыми шаблонами, заметками по корректировкам и встроенным **словарём швейных терминов**).
+
+---
+
+## 🛠 Стек и структура проекта
+
+- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons, PDF.js (`pdfjs-dist`)
+- **Android:** Capacitor + нативный плагин самообновления (`AppUpdaterPlugin.java`)
+- **База и обновления (без сервера):**
+  - [`releases/Bulavka.apk`](releases/Bulavka.apk) — готовый подписанный релизный APK
+  - [`releases/version.json`](releases/version.json) — манифест последней версии для автообновления
+  - [`releases/patterns.json`](releases/patterns.json) — спарсенный каталог выкроек
+  - [`releases/community.json`](releases/community.json) — отзывы «Честной галереи»
+
+---
+
+## 💻 Запуск и сборка для разработчиков
+
+```bash
+# Установка зависимостей
+npm install
+
+# Запуск веб-версии локально
+npm run dev
+
+# Обновить базу выкроек из открытых каталогов
+npm run parse:patterns
+
+# Сборка веб-версии и синхронизация с Android
+npm run build
+npx cap sync android
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+<div align="center">
+  <sub>Сделано для тех, кто любит шить 🧵</sub>
+</div>

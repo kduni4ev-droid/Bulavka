@@ -1,0 +1,111 @@
+export type MachineCategory = 'sewing' | 'overlock' | 'coverstitch';
+
+export interface MachineSpec {
+  id: string;
+  brand: string;
+  model: string;
+  category: MachineCategory;
+  categoryLabel: string;
+  shuttleType?: string;
+  threadsCount?: number;
+  tensionNote: string;
+  defaultTensionOffset?: number;
+  threadingOrder?: string[];
+  tips: string;
+}
+
+export interface UserMachine {
+  specId: string;
+  nickname?: string;
+  needleHours: number; // 0-8h recommended before needle change
+  currentNeedle: string;
+}
+
+export type FabricGroup = 'knit' | 'woven' | 'delicate' | 'heavy';
+
+export interface FabricSpec {
+  id: string;
+  name: string;
+  group: FabricGroup;
+  groupLabel: string;
+  stretch: 'нет' | 'средняя' | 'высокая';
+  weight: string;
+  needleType: string;
+  needleSize: string;
+  threadType: string;
+  sewingSettings: {
+    stitch: string;
+    lengthMm: string;
+    tension: number; // baseline 1-9
+    foot: string;
+    presserPressure: string;
+  };
+  overlockSettings: {
+    seamType: string;
+    leftNeedle: number;
+    rightNeedle: number;
+    upperLooper: number;
+    lowerLooper: number;
+    differential: string;
+    stitchLength: string;
+    knifeWidth: string;
+  };
+  coverstitchSettings: {
+    needles: string;
+    leftNeedle: number;
+    rightNeedle: number;
+    looper: number;
+    differential: string;
+    stitchLength: string;
+  };
+  vtoTip: string;
+  proTip: string;
+}
+
+export interface TroubleshootCase {
+  id: string;
+  machineCategory: 'sewing' | 'overlock';
+  symptom: string;
+  shortDesc: string;
+  likelyCause: string;
+  steps: string[];
+}
+
+export interface StashItem {
+  id: string;
+  name: string;
+  fabricId: string;
+  meters: number;
+  widthCm: number;
+  color: string;
+  status: 'in_stock' | 'reserved' | 'used';
+  prewashed: boolean;
+  notes: string;
+  photoDataUrl?: string;
+  createdAt: string;
+}
+
+export interface ProjectStep {
+  id: string;
+  title: string;
+  done: boolean;
+  note?: string;
+}
+
+export interface SewingProject {
+  id: string;
+  title: string;
+  template: string;
+  stashItemId?: string;
+  sizeLabel: string;
+  status: 'planned' | 'in_progress' | 'done';
+  adjustments: string;
+  steps: ProjectStep[];
+  createdAt: string;
+}
+
+export interface GlossaryTerm {
+  term: string;
+  short: string;
+  details: string;
+}

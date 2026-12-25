@@ -84,7 +84,7 @@ export default function App() {
   const skipNextCloudSaveRef = useRef(false);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState<string>('0.5.0');
+  const [appVersion, setAppVersion] = useState<string>('0.5.1');
   const [updateInfo, setUpdateInfo] = useState<ReleaseInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);

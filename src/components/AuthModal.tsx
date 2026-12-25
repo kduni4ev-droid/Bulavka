@@ -12,8 +12,15 @@ import {
   CheckCircle2,
   RefreshCw,
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import { isFirebaseConfigured, YANDEX_CLIENT_ID } from '../config/firebaseConfig';
-import { loginWithEmail, logoutAccount, registerWithEmail } from '../services/firebase';
+import {
+  loginWithEmail,
+  loginWithYandexProfile,
+  logoutAccount,
+  registerWithEmail,
+} from '../services/firebase';
+import { AppUpdater } from '../services/updater';
 
 interface AuthModalProps {
   user: User | null;
@@ -206,17 +213,36 @@ export function AuthModal({
 
             <button
               type="button"
-              onClick={() => {
+              disabled={loading}
+              onClick={async () => {
+                setError('');
+                setInfo('');
                 if (!YANDEX_CLIENT_ID) {
-                  setInfo(
-                    'Для входа через Яндекс нужен ClientID с oauth.yandex.ru/client/new — как только добавим его, кнопка заработает в один клик.'
-                  );
+                  setError('Не настроен Yandex ClientID');
                   return;
                 }
-                const redirectUri = encodeURIComponent(window.location.origin);
-                window.location.href = `https://oauth.yandex.ru/authorize?response_type=token&client_id=${YANDEX_CLIENT_ID}&redirect_uri=${redirectUri}`;
+                if (!Capacitor.isNativePlatform()) {
+                  const redirectUri = encodeURIComponent(window.location.origin);
+                  window.location.href = `https://oauth.yandex.ru/authorize?response_type=token&client_id=${YANDEX_CLIENT_ID}&redirect_uri=${redirectUri}`;
+                  return;
+                }
+                try {
+                  setLoading(true);
+                  const profile = await AppUpdater.loginWithYandex({ clientId: YANDEX_CLIENT_ID });
+                  await loginWithYandexProfile(profile.email, profile.id);
+                  setInfo(`Вы вошли через Яндекс (${profile.displayName || profile.email})!`);
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : 'Не удалось войти через Яндекс';
+                  if (msg.includes('email-already-in-use')) {
+                    setError('Этот email уже зарегистрирован через пароль — войдите по Email и паролю выше.');
+                  } else {
+                    setError(msg);
+                  }
+                } finally {
+                  setLoading(false);
+                }
               }}
-              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#FC3F1D] text-white text-sm font-semibold hover:bg-[#E23516] transition"
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#FC3F1D] text-white text-sm font-semibold hover:bg-[#E23516] disabled:opacity-60 transition"
             >
               <span className="w-5 h-5 rounded-full bg-white text-[#FC3F1D] font-extrabold text-xs flex items-center justify-center">
                 Я

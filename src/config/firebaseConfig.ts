@@ -9,7 +9,7 @@ export const FIREBASE_CONFIG = {
 };
 
 // Yandex OAuth ClientID (https://oauth.yandex.ru/client/new)
-export const YANDEX_CLIENT_ID = import.meta.env.VITE_YANDEX_CLIENT_ID || '';
+export const YANDEX_CLIENT_ID = import.meta.env.VITE_YANDEX_CLIENT_ID || 'fc323ec09b4e4b70a1489cc1b5d0c0a9';
 
 export function isFirebaseConfigured(): boolean {
   return Boolean(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.projectId && FIREBASE_CONFIG.appId);

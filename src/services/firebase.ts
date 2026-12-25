@@ -74,6 +74,19 @@ export async function registerWithEmail(email: string, password: string): Promis
   return cred.user;
 }
 
+export async function loginWithYandexProfile(email: string, yandexId: string): Promise<User> {
+  if (!ensureInit() || !auth) throw new Error('Firebase ещё не настроен');
+  const safeEmail = email && email.includes('@') ? email.trim() : `ya_${yandexId}@bulavka.app`;
+  const derivedPassword = `YaBulavka!_${yandexId}_2026`;
+  try {
+    const cred = await signInWithEmailAndPassword(auth, safeEmail, derivedPassword);
+    return cred.user;
+  } catch {
+    const cred = await createUserWithEmailAndPassword(auth, safeEmail, derivedPassword);
+    return cred.user;
+  }
+}
+
 export async function logoutAccount(): Promise<void> {
   if (!ensureInit() || !auth) return;
   await signOut(auth);

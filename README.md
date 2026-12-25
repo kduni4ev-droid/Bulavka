@@ -6,9 +6,9 @@
 
 **Швейный ассистент полного цикла для Android и Web — работает 100% оффлайн**
 
-[![Версия](https://img.shields.io/badge/версия-v0.3.0-C85A3F?style=for-the-badge)](releases/version.json)
-[![Android](https://img.shields.io/badge/Android-APK%205%20MB-4B6B58?style=for-the-badge&logo=android&logoColor=white)](https://raw.githubusercontent.com/kduni4ev-droid/Bulavka/main/releases/Bulavka.apk)
-[![Выкройки](https://img.shields.io/badge/выкроек%20в%20базе-397-1F1D1B?style=for-the-badge)](releases/patterns.json)
+[![Версия](https://img.shields.io/badge/версия-v0.4.0-C85A3F?style=for-the-badge)](releases/version.json)
+[![Android](https://img.shields.io/badge/Android-APK-4B6B58?style=for-the-badge&logo=android&logoColor=white)](https://raw.githubusercontent.com/kduni4ev-droid/Bulavka/main/releases/Bulavka.apk)
+[![Выкройки](https://img.shields.io/badge/выкроек%20в%20базе-1955-1F1D1B?style=for-the-badge)](releases/patterns.json)
 [![Оффлайн](https://img.shields.io/badge/режим-100%25%20Оффлайн-6E675F?style=for-the-badge)](#возможности)
 
 <br />
@@ -16,7 +16,7 @@
 ### 📥 Скачать приложение на Android
 
 <a href="https://raw.githubusercontent.com/kduni4ev-droid/Bulavka/main/releases/Bulavka.apk">
-  <img src="https://img.shields.io/badge/СКАЧАТЬ_BULAVKA.APK_(v0.3.0)-C85A3F?style=for-the-badge&logo=android&logoColor=white" alt="Скачать Bulavka.apk" height="44" />
+  <img src="https://img.shields.io/badge/СКАЧАТЬ_BULAVKA.APK_(v0.4.0)-C85A3F?style=for-the-badge&logo=android&logoColor=white" alt="Скачать Bulavka.apk" height="44" />
 </a>
 
 <sub>Прямая ссылка на подписанный релизный APK · Обновления приходят автоматически прямо внутри приложения</sub>
@@ -36,7 +36,7 @@
 ## ✨ Возможности
 
 ### 1. Открытый каталог выкроек + Подгонка под мерки
-- **397 реальных выкроек** из открытых баз (*Шкатулка, Tiana's Closet, So Sew Easy, SewModernKids*) — работают даже без интернета.
+- **1 955 реальных выкроек** из 11 открытых баз (*Шкатулка, Tiana's Closet, So Sew Easy, SewModernKids, SewCanShe, Melly Sews, Heather Handmade, AppleGreen Cottage, SewCraftyMe, Made Everyday, Sweet Red Poppy*) — работают даже без интернета.
 - Фильтры по категории (платья, блузы, юбки, брюки, худи, жакеты, аксессуары), типу ткани, сложности, аудитории и языку + поиск.
 - **Профиль мерок (Рост, ОГ, ОТ, ОБ):** для каждой выкройки автоматически рассчитываются размеры **RU / EU / US / INT**, план совмещения размеров (градации) при нестандартной фигуре, коррекция длины лифа/рукава/низа под ваш рост и рекомендуемые припуски.
 - **Обновление базы в один тап** прямо в приложении (с GitHub или прямым парсингом открытых сайтов).

@@ -16,11 +16,13 @@ import {
 import { MACHINE_CATALOG } from '../data/machines';
 import { FABRIC_CATALOG } from '../data/fabrics';
 import { TROUBLESHOOT_CASES } from '../data/troubleshoot';
-import type { UserMachine, MachineCategory } from '../types';
+import type { UserMachine, MachineCategory, MachineSpec } from '../types';
 
 interface MachinesViewProps {
   garage: UserMachine[];
   setGarage: React.Dispatch<React.SetStateAction<UserMachine[]>>;
+  customMachines: MachineSpec[];
+  setCustomMachines: React.Dispatch<React.SetStateAction<MachineSpec[]>>;
 }
 
 type SubTab = 'calculator' | 'garage' | 'troubleshoot';
@@ -30,13 +32,24 @@ function clampTension(val: number): string {
   return Number.isInteger(clamped) ? String(clamped) : clamped.toFixed(1);
 }
 
-export function MachinesView({ garage, setGarage }: MachinesViewProps) {
+export function MachinesView({
+  garage,
+  setGarage,
+  customMachines,
+  setCustomMachines,
+}: MachinesViewProps) {
+  const allMachines = [...customMachines, ...MACHINE_CATALOG];
   const [subTab, setSubTab] = useState<SubTab>('calculator');
   const [selectedMachineId, setSelectedMachineId] = useState<string>(
-    garage[0]?.specId || MACHINE_CATALOG[0].id
+    garage[0]?.specId || allMachines[0].id
   );
   const [selectedFabricId, setSelectedFabricId] = useState<string>(FABRIC_CATALOG[0].id);
   const [showAddMachine, setShowAddMachine] = useState(false);
+
+  // Custom machine form
+  const [customBrand, setCustomBrand] = useState('');
+  const [customModel, setCustomModel] = useState('');
+  const [customCategory, setCustomCategory] = useState<MachineCategory>('sewing');
 
   // Troubleshooter state
   const [tsCategory, setTsCategory] = useState<'sewing' | 'overlock'>('sewing');
@@ -44,10 +57,40 @@ export function MachinesView({ garage, setGarage }: MachinesViewProps) {
   const [checkedSteps, setCheckedSteps] = useState<Record<string, boolean>>({});
 
   const selectedMachine =
-    MACHINE_CATALOG.find((m) => m.id === selectedMachineId) || MACHINE_CATALOG[0];
+    allMachines.find((m) => m.id === selectedMachineId) || allMachines[0];
   const selectedFabric =
     FABRIC_CATALOG.find((f) => f.id === selectedFabricId) || FABRIC_CATALOG[0];
   const offset = selectedMachine.defaultTensionOffset || 0;
+
+  const handleCreateCustomMachine = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customBrand.trim() || !customModel.trim()) return;
+    const catLabel =
+      customCategory === 'overlock'
+        ? 'Оверлок'
+        : customCategory === 'coverstitch'
+          ? 'Распошивальная машина'
+          : 'Швейная машина';
+    const newSpec: MachineSpec = {
+      id: `custom-${Date.now()}`,
+      brand: customBrand.trim(),
+      model: customModel.trim(),
+      category: customCategory,
+      categoryLabel: catLabel,
+      tensionNote: 'Стандартная заводская шкала натяжения (4).',
+      defaultTensionOffset: 0,
+      tips: 'Ваша пользовательская модель. При необходимости корректируйте натяжение на ±0.5 на тестовом лоскуте.',
+    };
+    setCustomMachines((prev) => [newSpec, ...prev]);
+    setGarage((prev) => [
+      ...prev,
+      { specId: newSpec.id, needleHours: 0, currentNeedle: 'Universal №80' },
+    ]);
+    setSelectedMachineId(newSpec.id);
+    setCustomBrand('');
+    setCustomModel('');
+    setShowAddMachine(false);
+  };
 
   const addMachineToGarage = (specId: string) => {
     if (garage.some((g) => g.specId === specId)) return;
@@ -156,7 +199,7 @@ export function MachinesView({ garage, setGarage }: MachinesViewProps) {
                 {garage.length > 0 && (
                   <div className="mb-2 flex flex-wrap gap-1.5">
                     {garage.map((g) => {
-                      const spec = MACHINE_CATALOG.find((m) => m.id === g.specId);
+                      const spec = allMachines.find((m) => m.id === g.specId);
                       if (!spec) return null;
                       const active = selectedMachineId === spec.id;
                       return (
@@ -180,6 +223,15 @@ export function MachinesView({ garage, setGarage }: MachinesViewProps) {
                   onChange={(e) => setSelectedMachineId(e.target.value)}
                   className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#C85A3F]/30 focus:border-[#C85A3F]"
                 >
+                  {customMachines.length > 0 && (
+                    <optgroup label="Мои добавленные модели">
+                      {customMachines.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.brand} {m.model}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   <optgroup label="Швейные машины">
                     {MACHINE_CATALOG.filter((m) => m.category === 'sewing').map((m) => (
                       <option key={m.id} value={m.id}>
@@ -560,9 +612,46 @@ export function MachinesView({ garage, setGarage }: MachinesViewProps) {
           </div>
 
           {showAddMachine && (
-            <div className="bg-white border border-[#C85A3F]/30 rounded-2xl p-4 space-y-3">
+            <div className="bg-white border border-[#C85A3F]/30 rounded-2xl p-4 space-y-4">
+              <form onSubmit={handleCreateCustomMachine} className="space-y-2.5 pb-3 border-b border-[#F0EAE2]">
+                <div className="text-sm font-semibold text-[#1F1D1B]">
+                  Добавить свою модель вручную:
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <input
+                    required
+                    value={customBrand}
+                    onChange={(e) => setCustomBrand(e.target.value)}
+                    placeholder="Бренд (напр. Elna)"
+                    className="rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
+                  />
+                  <input
+                    required
+                    value={customModel}
+                    onChange={(e) => setCustomModel(e.target.value)}
+                    placeholder="Модель (напр. 664 Pro)"
+                    className="rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
+                  />
+                  <select
+                    value={customCategory}
+                    onChange={(e) => setCustomCategory(e.target.value as MachineCategory)}
+                    className="rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
+                  >
+                    <option value="sewing">Швейная машина</option>
+                    <option value="overlock">Оверлок</option>
+                    <option value="coverstitch">Распошивальная</option>
+                  </select>
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-[#1F1D1B] text-white text-sm font-medium py-2 hover:bg-[#36322F] transition"
+                  >
+                    Сохранить
+                  </button>
+                </div>
+              </form>
+
               <div className="text-sm font-semibold text-[#1F1D1B]">
-                Выберите модель из базы:
+                Или выберите из справочника:
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {MACHINE_CATALOG.map((m) => {
@@ -601,7 +690,7 @@ export function MachinesView({ garage, setGarage }: MachinesViewProps) {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {garage.map((item) => {
-                const spec = MACHINE_CATALOG.find((m) => m.id === item.specId);
+                const spec = allMachines.find((m) => m.id === item.specId);
                 if (!spec) return null;
                 const progress = Math.min(100, (item.needleHours / 8) * 100);
                 const needsChange = item.needleHours >= 8;

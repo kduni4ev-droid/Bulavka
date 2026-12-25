@@ -21,35 +21,35 @@ function classifyPattern(title, text, defaultAudience = 'women') {
   const hay = `${title} ${text}`.toLowerCase();
 
   let audience = defaultAudience;
-  if (/детск|ребенк|малыш|девочк|мальчик|kids|toddler|baby|girl|boy|child/.test(hay)) {
+  if (/детск|ребенк|малыш|девочк|мальчик|kids|toddler|baby|girl|boy|child|infant/.test(hay)) {
     audience = 'kids';
-  } else if (/мужск|унисекс|unisex|men\b/.test(hay)) {
+  } else if (/мужск|унисекс|unisex|men\b|mens/.test(hay)) {
     audience = 'unisex';
   }
 
   let category = 'top';
-  if (/платье|сарафан|dress|gown|sundress|slip dress/.test(hay)) {
+  if (/платье|сарафан|dress|gown|sundress|slip dress|pinafore/.test(hay)) {
     category = 'dress';
   } else if (/юбк|skirt/.test(hay)) {
     category = 'skirt';
-  } else if (/брюк|шорт|штаны|джинс|комбинезон|pants|trouser|shorts|legging|jumpsuit|romper|jogger/.test(hay)) {
+  } else if (/брюк|шорт|штаны|джинс|комбинезон|pants|trouser|shorts|legging|jumpsuit|romper|jogger|overalls/.test(hay)) {
     category = 'pants';
-  } else if (/жакет|пальто|куртк|жилет|кардиган|пиджак|бомбер|jacket|coat|blazer|vest|cardigan|trench/.test(hay)) {
+  } else if (/жакет|пальто|куртк|жилет|кардиган|пиджак|бомбер|jacket|coat|blazer|vest|cardigan|trench|kimono|cape/.test(hay)) {
     category = 'outerwear';
-  } else if (/худи|свитшот|толстовк|лонгслив|футболк|водолазк|hoodie|sweatshirt|tee|t-shirt|pullover|sweater/.test(hay)) {
+  } else if (/худи|свитшот|толстовк|лонгслив|футболк|водолазк|пижам|hoodie|sweatshirt|tee|t-shirt|pullover|sweater|pajama|raglan/.test(hay)) {
     category = 'knitwear';
-  } else if (/сумк|рюкзак|косметичк|шапк|шарф|фартук|подушк|игрушк|bag|tote|pouch|hat|beanie|apron|scrunchie|pillow/.test(hay)) {
+  } else if (/сумк|рюкзак|косметичк|шапк|шарф|фартук|подушк|игрушк|кошел|bag|tote|pouch|hat|beanie|apron|scrunchie|pillow|wallet|clutch|backpack|quilt|bib|plush|basket/.test(hay)) {
     category = 'accessories';
-  } else if (/блуз|рубашк|топ|майк|туник|blouse|shirt|top|camisole|tank|tunic/.test(hay)) {
+  } else if (/блуз|рубашк|топ|майк|туник|blouse|shirt|top|camisole|tank|tunic|peplum|bodysuit/.test(hay)) {
     category = 'top';
   }
 
   let fabricGroup = 'woven';
-  if (/трикотаж|футер|кулирк|интерлок|кашкорсе|джерси|knit|jersey|fleece|french terry|stretch|rib|spandex/.test(hay)) {
+  if (/трикотаж|футер|кулирк|интерлок|кашкорсе|джерси|knit|jersey|fleece|french terry|stretch|rib|spandex|minky/.test(hay)) {
     fabricGroup = 'knit';
   } else if (/шёлк|шелк|вискоз|шифон|атлас|штапель|silk|viscose|rayon|chiffon|satin|crepe|challis/.test(hay)) {
     fabricGroup = 'delicate';
-  } else if (/джинс|деним|драп|пальтов|кожа|экокожа|замш|твид|denim|wool|canvas|leather|twill|heavy/.test(hay)) {
+  } else if (/джинс|деним|драп|пальтов|кожа|экокожа|замш|твид|denim|wool|canvas|leather|twill|heavy|corduroy/.test(hay)) {
     fabricGroup = 'heavy';
   }
 
@@ -81,21 +81,66 @@ function classifyPattern(title, text, defaultAudience = 'women') {
   };
 }
 
-async function fetchWpPages(baseApiUrl, maxPages, perPage, mapper) {
+const PATTERN_FILTER_RE =
+  /pattern|выкройк|dress|skirt|blouse|shirt|top|pants|shorts|jacket|coat|hoodie|sweatshirt|tee|t-shirt|tunic|romper|jumpsuit|legging|cardigan|bag|tote|pouch|apron|hat|beanie|quilt|wallet|backpack|pajama|vest|kimono/i;
+const EXCLUDE_RE =
+  /roundup|gift guide|review|giveaway|sale|coupon|how to thread|sewing machine|iron|scissors|needle|podcast|sewjo|tips:|organization/i;
+
+async function fetchWpSource({
+  name,
+  prefix,
+  baseApiUrl,
+  maxPages,
+  perPage = 100,
+  defaultAudience = 'women',
+  sizeRange = 'XS – 3XL (RU 40–56)',
+  baseHeightCm = 168,
+  strictTitleFilter = true,
+}) {
   const collected = [];
   for (let page = 1; page <= maxPages; page++) {
     const sep = baseApiUrl.includes('?') ? '&' : '?';
-    const url = `${baseApiUrl}${sep}per_page=${perPage}&page=${page}&_embed`;
+    // Use _fields + _embed=wp:featuredmedia for fast, light responses
+    const url = `${baseApiUrl}${sep}per_page=${perPage}&page=${page}&_embed=wp:featuredmedia`;
     try {
-      const res = await fetch(url, { headers: { 'User-Agent': 'BulavkaPatternParser/1.0' } });
+      const res = await fetch(url, { headers: { 'User-Agent': 'BulavkaPatternParser/2.0' } });
       if (!res.ok) break;
       const posts = await res.json();
       if (!Array.isArray(posts) || posts.length === 0) break;
+
       for (const p of posts) {
-        const item = mapper(p);
-        if (item) collected.push(item);
+        const rawTitle = decodeHtml(p.title?.rendered || '');
+        const title = rawTitle
+          .replace(/\s*[–-]\s*(free\s+)?pdf\s+sewing\s+pattern.*$/i, '')
+          .trim();
+        if (title.length < 5) continue;
+        if (EXCLUDE_RE.test(title)) continue;
+        if (strictTitleFilter && !PATTERN_FILTER_RE.test(title)) continue;
+
+        const excerpt = decodeHtml(p.excerpt?.rendered || '').slice(0, 150);
+        const imageUrl =
+          p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
+          p._embedded?.['wp:featuredmedia']?.[0]?.source_url ||
+          '';
+
+        const meta = classifyPattern(title, excerpt, defaultAudience);
+        collected.push({
+          id: `${prefix}-${p.id}`,
+          title,
+          excerpt,
+          sourceName: name,
+          sourceUrl: p.link,
+          imageUrl,
+          language: 'en',
+          sizeRange,
+          baseHeightCm,
+          ...meta,
+          audience: defaultAudience === 'kids' ? 'kids' : meta.audience,
+        });
       }
-      if (posts.length < perPage) break;
+
+      const totalPages = parseInt(res.headers.get('x-wp-totalpages') || '1', 10);
+      if (page >= totalPages || posts.length < perPage) break;
     } catch {
       break;
     }
@@ -103,102 +148,7 @@ async function fetchWpPages(baseApiUrl, maxPages, perPage, mapper) {
   return collected;
 }
 
-async function parseTianasCloset() {
-  return fetchWpPages(
-    'https://tianascloset.com/index.php/wp-json/wp/v2/posts',
-    3,
-    80,
-    (p) => {
-      const title = decodeHtml(p.title?.rendered || '')
-        .replace(/\s*[–-]\s*(free\s+)?pdf\s+sewing\s+pattern.*$/i, '')
-        .trim();
-      if (title.length < 4) return null;
-      const excerpt = decodeHtml(p.excerpt?.rendered || '').slice(0, 180);
-      const imageUrl =
-        p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
-        p._embedded?.['wp:featuredmedia']?.[0]?.source_url ||
-        '';
-      const meta = classifyPattern(title, excerpt, 'women');
-      return {
-        id: `tiana-${p.id}`,
-        title,
-        excerpt,
-        sourceName: "Tiana's Closet",
-        sourceUrl: p.link,
-        imageUrl,
-        language: 'en',
-        sizeRange: 'XXS – 5XL (RU 40–58)',
-        baseHeightCm: 168,
-        ...meta,
-      };
-    }
-  );
-}
-
-async function parseSoSewEasy() {
-  return fetchWpPages(
-    'https://so-sew-easy.com/wp-json/wp/v2/posts?search=free+pattern',
-    2,
-    50,
-    (p) => {
-      const title = decodeHtml(p.title?.rendered || '');
-      if (!/pattern|dress|skirt|bag|top|pants|tote|apron|shirt|shorts|tunic|jacket/i.test(title)) {
-        return null;
-      }
-      const excerpt = decodeHtml(p.excerpt?.rendered || '').slice(0, 180);
-      const imageUrl =
-        p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
-        p._embedded?.['wp:featuredmedia']?.[0]?.source_url ||
-        '';
-      const meta = classifyPattern(title, excerpt, 'women');
-      return {
-        id: `sse-${p.id}`,
-        title,
-        excerpt,
-        sourceName: 'So Sew Easy',
-        sourceUrl: p.link,
-        imageUrl,
-        language: 'en',
-        sizeRange: 'XS – 3XL (RU 40–56)',
-        baseHeightCm: 168,
-        ...meta,
-      };
-    }
-  );
-}
-
-async function parseSewModernKids() {
-  return fetchWpPages(
-    'https://sewmodernkids.com/wp-json/wp/v2/posts',
-    2,
-    50,
-    (p) => {
-      const title = decodeHtml(p.title?.rendered || '');
-      if (!/pattern|выкройк/i.test(title) || title.length < 5) return null;
-      const excerpt = decodeHtml(p.excerpt?.rendered || '').slice(0, 180);
-      const imageUrl =
-        p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
-        p._embedded?.['wp:featuredmedia']?.[0]?.source_url ||
-        '';
-      const meta = classifyPattern(title, excerpt, 'kids');
-      return {
-        id: `smk-${p.id}`,
-        title,
-        excerpt,
-        sourceName: 'SewModernKids',
-        sourceUrl: p.link,
-        imageUrl,
-        language: 'en',
-        sizeRange: 'Рост 80–152 (1–12 лет)',
-        baseHeightCm: 122,
-        ...meta,
-        audience: 'kids',
-      };
-    }
-  );
-}
-
-async function parseShkatulka(maxPages = 8) {
+async function parseShkatulka(maxPages = 10) {
   const baseUrl = 'https://materials.tell4all.ru';
   const items = [];
   const seen = new Set();
@@ -260,7 +210,7 @@ async function parseShkatulka(maxPages = 8) {
         items.push({
           id: `shkatulka-${items.length + 1}`,
           title,
-          excerpt: 'Бесплатная выкройка в PDF из открытого каталога «Шкатулка» (с припусками и инструкцией).',
+          excerpt: 'Бесплатная выкройка в PDF из открытого каталога «Шкатулка».',
           sourceName: 'Шкатулка (RU)',
           sourceUrl,
           imageUrl,
@@ -280,28 +230,143 @@ async function parseShkatulka(maxPages = 8) {
 }
 
 async function main() {
-  const results = [];
-  const sources = [
-    ['Шкатулка (RU)', () => parseShkatulka(8)],
-    ["Tiana's Closet", parseTianasCloset],
-    ['So Sew Easy', parseSoSewEasy],
-    ['SewModernKids', parseSewModernKids],
+  const jobs = [
+    ['Шкатулка (RU)', () => parseShkatulka(10)],
+    [
+      "Tiana's Closet",
+      () =>
+        fetchWpSource({
+          name: "Tiana's Closet",
+          prefix: 'tiana',
+          baseApiUrl: 'https://tianascloset.com/index.php/wp-json/wp/v2/posts',
+          maxPages: 5,
+          perPage: 100,
+          sizeRange: 'XXS – 5XL (RU 40–58)',
+          strictTitleFilter: false,
+        }),
+    ],
+    [
+      'So Sew Easy',
+      () =>
+        fetchWpSource({
+          name: 'So Sew Easy',
+          prefix: 'sse',
+          baseApiUrl: 'https://so-sew-easy.com/wp-json/wp/v2/posts?search=free+pattern',
+          maxPages: 4,
+          perPage: 80,
+        }),
+    ],
+    [
+      'SewModernKids',
+      () =>
+        fetchWpSource({
+          name: 'SewModernKids',
+          prefix: 'smk',
+          baseApiUrl: 'https://sewmodernkids.com/wp-json/wp/v2/posts',
+          maxPages: 4,
+          perPage: 100,
+          defaultAudience: 'kids',
+          sizeRange: 'Рост 80–152 (1–12 лет)',
+          baseHeightCm: 122,
+        }),
+    ],
+    [
+      'SewCanShe',
+      () =>
+        fetchWpSource({
+          name: 'SewCanShe',
+          prefix: 'scs',
+          baseApiUrl: 'https://sewcanshe.com/wp-json/wp/v2/posts?search=free+pattern',
+          maxPages: 3,
+          perPage: 80,
+        }),
+    ],
+    [
+      'Heather Handmade',
+      () =>
+        fetchWpSource({
+          name: 'Heather Handmade',
+          prefix: 'hhm',
+          baseApiUrl: 'https://www.heatherhandmade.com/wp-json/wp/v2/posts?search=free+pattern',
+          maxPages: 3,
+          perPage: 80,
+        }),
+    ],
+    [
+      'Melly Sews',
+      () =>
+        fetchWpSource({
+          name: 'Melly Sews',
+          prefix: 'melly',
+          baseApiUrl: 'https://mellysews.com/wp-json/wp/v2/posts?search=free+pattern',
+          maxPages: 3,
+          perPage: 80,
+        }),
+    ],
+    [
+      'AppleGreen Cottage',
+      () =>
+        fetchWpSource({
+          name: 'AppleGreen Cottage',
+          prefix: 'agc',
+          baseApiUrl: 'https://www.applegreencottage.com/wp-json/wp/v2/posts?search=free+pattern',
+          maxPages: 3,
+          perPage: 80,
+        }),
+    ],
+    [
+      'SewCraftyMe',
+      () =>
+        fetchWpSource({
+          name: 'SewCraftyMe',
+          prefix: 'scm',
+          baseApiUrl: 'https://sewcraftyme.com/wp-json/wp/v2/posts?search=pattern',
+          maxPages: 3,
+          perPage: 80,
+        }),
+    ],
+    [
+      'Sweet Red Poppy',
+      () =>
+        fetchWpSource({
+          name: 'Sweet Red Poppy',
+          prefix: 'srp',
+          baseApiUrl: 'https://sweetredpoppy.com/wp-json/wp/v2/posts?search=free+pattern',
+          maxPages: 3,
+          perPage: 80,
+        }),
+    ],
+    [
+      'Made Everyday',
+      () =>
+        fetchWpSource({
+          name: 'Made Everyday',
+          prefix: 'mev',
+          baseApiUrl: 'https://www.madeeveryday.com/wp-json/wp/v2/posts?search=pattern',
+          maxPages: 3,
+          perPage: 80,
+        }),
+    ],
   ];
 
-  for (const [name, fn] of sources) {
-    try {
-      const parsed = await fn();
-      console.log(`✓ ${name}: parsed ${parsed.length} patterns`);
-      results.push(...parsed);
-    } catch (err) {
-      console.error(`✗ ${name} failed:`, err.message);
-    }
-  }
+  const settled = await Promise.all(
+    jobs.map(async ([name, fn]) => {
+      try {
+        const list = await fn();
+        console.log(`✓ ${name}: ${list.length}`);
+        return list;
+      } catch (err) {
+        console.error(`✗ ${name}: ${err.message}`);
+        return [];
+      }
+    })
+  );
 
-  // Deduplicate by id
   const uniqueMap = new Map();
-  for (const r of results) {
-    if (!uniqueMap.has(r.id)) uniqueMap.set(r.id, r);
+  for (const list of settled) {
+    for (const item of list) {
+      if (!uniqueMap.has(item.id)) uniqueMap.set(item.id, item);
+    }
   }
   const uniqueList = Array.from(uniqueMap.values());
 
@@ -311,11 +376,12 @@ async function main() {
     patterns: uniqueList,
   };
 
-  const jsonStr = JSON.stringify(payload, null, 2);
-  await fs.writeFile(path.resolve('src/data/parsedPatterns.json'), jsonStr, 'utf-8');
+  // Compact JSON to keep APK and network download fast
+  const compactJson = JSON.stringify(payload);
+  await fs.writeFile(path.resolve('src/data/parsedPatterns.json'), compactJson, 'utf-8');
   await fs.mkdir(path.resolve('releases'), { recursive: true });
-  await fs.writeFile(path.resolve('releases/patterns.json'), jsonStr, 'utf-8');
-  console.log(`Saved ${uniqueList.length} patterns to src/data/parsedPatterns.json and releases/patterns.json`);
+  await fs.writeFile(path.resolve('releases/patterns.json'), compactJson, 'utf-8');
+  console.log(`TOTAL SAVED: ${uniqueList.length} patterns (${Math.round(compactJson.length / 1024)} KB)`);
 }
 
 main();

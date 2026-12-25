@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import {
   Upload,
@@ -16,66 +16,85 @@ import {
   FileText,
 } from 'lucide-react';
 
-// Configure PDF.js worker via Vite URL import (works 100% offline)
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
   import.meta.url
 ).toString();
 
+const MAX_CANVAS_PX = 3200;
+
 export function ProjectorView() {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
 
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [fileName, setFileName] = useState<string>('');
-  const [isDemoMode, setIsDemoMode] = useState<boolean>(true);
+  const [showCalibration, setShowCalibration] = useState<boolean>(false);
   const [pageNum, setPageNum] = useState<number>(1);
   const [numPages, setNumPages] = useState<number>(1);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
 
-  // Projector controls
+  // Transform state (base CSS scale is applied via GPU transform, NOT PDF re-render!)
   const [scalePercent, setScalePercent] = useState<number>(100);
   const [rotation, setRotation] = useState<number>(0);
   const [mirrored, setMirrored] = useState<boolean>(false);
   const [inverted, setInverted] = useState<boolean>(false);
-  const [showGrid, setShowGrid] = useState<boolean>(true);
+  const [showGrid, setShowGrid] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
-  // Pan state
-  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const dragRef = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number }>({
-    active: false,
-    startX: 0,
-    startY: 0,
-    origX: 0,
-    origY: 0,
-  });
+  // Base render ratio stored so CSS scale matches real 100% size accurately
+  const baseRenderFactorRef = useRef<number>(1);
 
-  // Render demo calibration sheet or PDF page
+  // Mutable pan/zoom refs for 60fps zero-rerender gestures
+  const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const scaleRef = useRef<number>(100);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStartRef = useRef<{ dist: number; scale: number } | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
+
+  const applyGpuTransform = useCallback(
+    (sPercent: number, rot: number, mir: boolean) => {
+      const el = stageRef.current;
+      if (!el) return;
+      const cssScale = (sPercent / 100) / baseRenderFactorRef.current;
+      el.style.transform = `translate3d(${panRef.current.x}px, ${panRef.current.y}px, 0) scale(${
+        mir ? -cssScale : cssScale
+      }, ${cssScale}) rotate(${rot}deg)`;
+    },
+    []
+  );
+
+  useEffect(() => {
+    scaleRef.current = scalePercent;
+    applyGpuTransform(scalePercent, rotation, mirrored);
+  }, [scalePercent, rotation, mirrored, applyGpuTransform]);
+
+  // Render PDF page OR calibration sheet ONLY when page/document changes (NOT on zoom/pan/rotate!)
   useEffect(() => {
     let cancelled = false;
 
-    const renderContent = async () => {
+    const renderSource = async () => {
       const canvas = canvasRef.current;
       if (!canvas) return;
-      const ctx = canvas.getContext('2d');
+      const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) return;
 
-      if (isDemoMode || !pdfDoc) {
-        // Draw crisp 10x10 cm calibration test pattern (96 DPI ≈ 37.795 px/cm)
-        const pxPerCm = 37.795 * (scalePercent / 100);
-        const width = Math.max(400, Math.round(pxPerCm * 20));
-        const height = Math.max(300, Math.round(pxPerCm * 14));
+      if (showCalibration) {
+        const factor = 2;
+        baseRenderFactorRef.current = factor;
+        const pxPerCm = 37.795 * factor;
+        const width = Math.round(pxPerCm * 16);
+        const height = Math.round(pxPerCm * 14);
         canvas.width = width;
         canvas.height = height;
 
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, width, height);
 
-        // Light 1 cm grid
         ctx.strokeStyle = '#E5E5E5';
-        ctx.lineWidth = 1;
+        ctx.lineWidth = 1.5;
         for (let x = 0; x <= width; x += pxPerCm) {
           ctx.beginPath();
           ctx.moveTo(x, 0);
@@ -89,63 +108,59 @@ export function ProjectorView() {
           ctx.stroke();
         }
 
-        // Bold 10x10 cm calibration square
-        const sqX = Math.round(pxPerCm * 2);
+        const sqX = Math.round(pxPerCm * 3);
         const sqY = Math.round(pxPerCm * 2);
         const sqSize = Math.round(pxPerCm * 10);
         ctx.strokeStyle = '#111111';
-        ctx.lineWidth = 3;
+        ctx.lineWidth = 5;
         ctx.strokeRect(sqX, sqY, sqSize, sqSize);
 
-        // Inner 5x5 cm square
         ctx.strokeStyle = '#C85A3F';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([8, 6]);
+        ctx.lineWidth = 3;
+        ctx.setLineDash([14, 10]);
         ctx.strokeRect(sqX, sqY, Math.round(pxPerCm * 5), Math.round(pxPerCm * 5));
         ctx.setLineDash([]);
 
-        // Labels
         ctx.fillStyle = '#111111';
-        ctx.font = `bold ${Math.max(12, Math.round(pxPerCm * 0.45))}px sans-serif`;
-        ctx.fillText('Калибровочный квадрат 10 × 10 см', sqX + 12, sqY + Math.round(pxPerCm * 6.5));
-        ctx.font = `${Math.max(11, Math.round(pxPerCm * 0.35))}px sans-serif`;
+        ctx.font = `bold ${Math.round(pxPerCm * 0.45)}px sans-serif`;
+        ctx.fillText('Квадрат 10 × 10 см', sqX + 20, sqY + Math.round(pxPerCm * 6.5));
+        ctx.font = `${Math.round(pxPerCm * 0.34)}px sans-serif`;
         ctx.fillStyle = '#555555';
-        ctx.fillText('Приложите линейку и подгоните масштаб (%)', sqX + 12, sqY + Math.round(pxPerCm * 7.3));
+        ctx.fillText('Приложите линейку и подгоните масштаб (%)', sqX + 20, sqY + Math.round(pxPerCm * 7.3));
 
-        // Sample bodice-like curve for visual preview
-        ctx.strokeStyle = '#111111';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        const bx = sqX + sqSize + pxPerCm;
-        ctx.moveTo(bx, sqY);
-        ctx.lineTo(bx + pxPerCm * 5, sqY);
-        ctx.quadraticCurveTo(bx + pxPerCm * 4.5, sqY + pxPerCm * 3.5, bx + pxPerCm * 6, sqY + pxPerCm * 5);
-        ctx.lineTo(bx + pxPerCm * 5.2, sqY + pxPerCm * 10);
-        ctx.lineTo(bx, sqY + pxPerCm * 10);
-        ctx.closePath();
-        ctx.stroke();
-
-        ctx.fillStyle = '#111111';
-        ctx.fillText('Полочка (тест)', bx + 10, sqY + pxPerCm * 5.5);
+        applyGpuTransform(scaleRef.current, rotation, mirrored);
         return;
       }
+
+      if (!pdfDoc) return;
 
       try {
         setLoading(true);
         const page = await pdfDoc.getPage(pageNum);
         if (cancelled) return;
 
-        // PDF points are 72 DPI; 96/72 = 1.3333 gives 100% CSS physical size
-        const renderScale = (96 / 72) * (scalePercent / 100);
-        const viewport = page.getViewport({ scale: renderScale, rotation });
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
+        // 96/72 = 1.3333 is 100% physical CSS size; render at up to 2x for crisp zoom, capped to prevent mobile OOM
+        const baseViewport = page.getViewport({ scale: 96 / 72 });
+        const maxSide = Math.max(baseViewport.width, baseViewport.height);
+        const qualityFactor = Math.min(2.0, MAX_CANVAS_PX / Math.max(1, maxSide));
+        baseRenderFactorRef.current = qualityFactor;
+
+        const viewport = page.getViewport({ scale: (96 / 72) * qualityFactor });
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
         await page.render({
           canvasContext: ctx,
           viewport,
           canvas,
         }).promise;
+
+        if (!cancelled) {
+          applyGpuTransform(scaleRef.current, rotation, mirrored);
+        }
       } catch (err) {
         if (!cancelled) {
           setError('Не удалось отрисовать страницу PDF. Попробуйте другой файл.');
@@ -156,16 +171,14 @@ export function ProjectorView() {
       }
     };
 
-    renderContent();
+    renderSource();
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, pageNum, scalePercent, rotation, isDemoMode]);
+  }, [pdfDoc, pageNum, showCalibration, applyGpuTransform]);
 
   useEffect(() => {
-    const onFsChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
-    };
+    const onFsChange = () => setIsFullscreen(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
@@ -175,17 +188,18 @@ export function ProjectorView() {
     if (!file) return;
     setError('');
     setLoading(true);
+    setShowCalibration(false);
 
     try {
       const arrayBuffer = await file.arrayBuffer();
-      const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
-      const doc = await loadingTask.promise;
+      const doc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
       setPdfDoc(doc);
       setNumPages(doc.numPages);
       setPageNum(1);
       setFileName(file.name);
-      setIsDemoMode(false);
-      setPan({ x: 0, y: 0 });
+      panRef.current = { x: 0, y: 0 };
+      setScalePercent(100);
+      setRotation(0);
     } catch (err) {
       setError('Ошибка чтения PDF. Убедитесь, что файл не повреждён и не защищён паролем.');
       console.error(err);
@@ -203,33 +217,72 @@ export function ProjectorView() {
         await document.exitFullscreen();
       }
     } catch {
-      // Fallback for browsers without fullscreen API
       setIsFullscreen((v) => !v);
     }
   };
 
+  // Multi-touch pinch-to-zoom + 60fps direct-DOM pan
   const onPointerDown = (e: React.PointerEvent) => {
-    dragRef.current = {
-      active: true,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: pan.x,
-      origY: pan.y,
-    };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 1) {
+      dragStartRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        origX: panRef.current.x,
+        origY: panRef.current.y,
+      };
+      pinchStartRef.current = null;
+    } else if (pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchStartRef.current = { dist: Math.max(1, dist), scale: scaleRef.current };
+      dragStartRef.current = null;
+    }
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
-    if (!dragRef.current.active) return;
-    setPan({
-      x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
-      y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
-    });
+    if (!pointersRef.current.has(e.pointerId)) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2 && pinchStartRef.current) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const nextScale = Math.max(
+        20,
+        Math.min(400, Number(((pinchStartRef.current.scale * dist) / pinchStartRef.current.dist).toFixed(1)))
+      );
+      scaleRef.current = nextScale;
+      applyGpuTransform(nextScale, rotation, mirrored);
+    } else if (pointersRef.current.size === 1 && dragStartRef.current) {
+      panRef.current = {
+        x: dragStartRef.current.origX + (e.clientX - dragStartRef.current.x),
+        y: dragStartRef.current.origY + (e.clientY - dragStartRef.current.y),
+      };
+      applyGpuTransform(scaleRef.current, rotation, mirrored);
+    }
   };
 
-  const onPointerUp = () => {
-    dragRef.current.active = false;
+  const onPointerUp = (e: React.PointerEvent) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2 && pinchStartRef.current) {
+      setScalePercent(scaleRef.current);
+      pinchStartRef.current = null;
+    }
+    if (pointersRef.current.size === 0) {
+      dragStartRef.current = null;
+    }
   };
+
+  const onWheel = (e: React.WheelEvent) => {
+    if (!pdfDoc && !showCalibration) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 5 : -5;
+    setScalePercent((s) => Math.max(20, Math.min(400, Number((s + delta).toFixed(1)))));
+  };
+
+  const hasContent = Boolean(pdfDoc || showCalibration);
 
   return (
     <div className="space-y-4">
@@ -239,7 +292,7 @@ export function ProjectorView() {
             Режим Проектора PDF
           </h1>
           <p className="text-sm text-[#6E675F]">
-            Откройте любую выкройку A0/A4, откалибруйте масштаб по линейке и проецируйте на ткань без бумаги
+            Плавное масштабирование (жест двумя пальцами), калибровка по линейке и инверсия для тёмных тканей
           </p>
         </div>
 
@@ -254,18 +307,21 @@ export function ProjectorView() {
               className="hidden"
             />
           </label>
-          {!isDemoMode && (
-            <button
-              onClick={() => {
-                setIsDemoMode(true);
-                setPan({ x: 0, y: 0 });
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-[#EAE4DC] text-sm font-medium text-[#4A453F] hover:border-[#C85A3F] transition"
-            >
-              <Crosshair className="w-4 h-4" />
-              Тестовая сетка
-            </button>
-          )}
+          <button
+            onClick={() => {
+              setShowCalibration((v) => !v);
+              panRef.current = { x: 0, y: 0 };
+              setScalePercent(100);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-sm font-medium transition ${
+              showCalibration
+                ? 'bg-[#1F1D1B] text-white border-[#1F1D1B]'
+                : 'bg-white border-[#EAE4DC] text-[#4A453F] hover:border-[#C85A3F]'
+            }`}
+          >
+            <Crosshair className="w-4 h-4" />
+            {showCalibration ? 'Скрыть калибровку' : 'Калибровка 10×10 см'}
+          </button>
         </div>
       </div>
 
@@ -279,17 +335,19 @@ export function ProjectorView() {
       <div
         ref={containerRef}
         className={`rounded-2xl border border-[#EAE4DC] overflow-hidden flex flex-col ${
-          isFullscreen ? 'fixed inset-0 z-50 rounded-none border-none' : 'h-[68vh] min-h-[460px]'
+          isFullscreen ? 'fixed inset-0 z-50 rounded-none border-none' : 'h-[68vh] min-h-[440px]'
         } ${inverted ? 'bg-black' : 'bg-[#EFEAE2]'}`}
       >
         {/* Toolbar */}
         <div className="bg-[#1F1D1B] text-white px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs z-10">
           <div className="flex items-center gap-2 min-w-0">
             <FileText className="w-4 h-4 text-[#E68A72] shrink-0" />
-            <span className="truncate max-w-[160px] sm:max-w-[240px] font-medium">
-              {isDemoMode ? 'Калибровка 10×10 см (демо)' : fileName}
+            <span className="truncate max-w-[150px] sm:max-w-[240px] font-medium">
+              {showCalibration
+                ? 'Калибровка 10×10 см'
+                : fileName || 'Файл не выбран'}
             </span>
-            {!isDemoMode && numPages > 1 && (
+            {pdfDoc && !showCalibration && numPages > 1 && (
               <div className="flex items-center gap-1 bg-white/10 rounded-lg px-1.5 py-0.5">
                 <button
                   onClick={() => setPageNum((p) => Math.max(1, p - 1))}
@@ -312,30 +370,29 @@ export function ProjectorView() {
             )}
           </div>
 
-          {/* Calibration & Transform controls */}
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="flex items-center gap-1 bg-white/10 rounded-lg px-2 py-1">
               <button
-                onClick={() => setScalePercent((s) => Math.max(25, Number((s - 1).toFixed(1))))}
+                onClick={() => setScalePercent((s) => Math.max(20, Number((s - 1).toFixed(1))))}
                 className="p-0.5 hover:text-[#E68A72]"
-                title="-1%"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
               <input
                 type="number"
                 step="0.5"
-                min="25"
-                max="300"
+                min="20"
+                max="400"
                 value={scalePercent}
-                onChange={(e) => setScalePercent(Math.max(25, Math.min(300, Number(e.target.value) || 100)))}
+                onChange={(e) =>
+                  setScalePercent(Math.max(20, Math.min(400, Number(e.target.value) || 100)))
+                }
                 className="w-14 bg-transparent text-center font-mono font-semibold focus:outline-none"
               />
               <span className="text-white/60">%</span>
               <button
-                onClick={() => setScalePercent((s) => Math.min(300, Number((s + 1).toFixed(1))))}
+                onClick={() => setScalePercent((s) => Math.min(400, Number((s + 1).toFixed(1))))}
                 className="p-0.5 hover:text-[#E68A72]"
-                title="+1%"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
@@ -346,7 +403,7 @@ export function ProjectorView() {
               className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg transition ${
                 inverted ? 'bg-[#C85A3F] text-white' : 'bg-white/10 hover:bg-white/20'
               }`}
-              title="Инверсия (для тёмных тканей)"
+              title="Инверсия (белые линии на чёрном)"
             >
               <Contrast className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Инверсия</span>
@@ -365,7 +422,7 @@ export function ProjectorView() {
               className={`p-1.5 rounded-lg transition ${
                 mirrored ? 'bg-[#C85A3F]' : 'bg-white/10 hover:bg-white/20'
               }`}
-              title="Отразить по горизонтали"
+              title="Отразить"
             >
               <FlipHorizontal className="w-3.5 h-3.5" />
             </button>
@@ -375,15 +432,17 @@ export function ProjectorView() {
               className={`p-1.5 rounded-lg transition ${
                 showGrid ? 'bg-[#4B6B58]' : 'bg-white/10 hover:bg-white/20'
               }`}
-              title="Сетка калибровки"
+              title="Сетка 5 см"
             >
               <Grid className="w-3.5 h-3.5" />
             </button>
 
             <button
-              onClick={() => setPan({ x: 0, y: 0 })}
+              onClick={() => {
+                panRef.current = { x: 0, y: 0 };
+                applyGpuTransform(scaleRef.current, rotation, mirrored);
+              }}
               className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 transition"
-              title="Центрировать"
             >
               Центр
             </button>
@@ -404,16 +463,28 @@ export function ProjectorView() {
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
+          onWheel={onWheel}
           className="relative flex-1 overflow-hidden cursor-grab active:cursor-grabbing select-none touch-none flex items-center justify-center"
         >
           {loading && (
-            <div className="absolute inset-0 bg-black/30 flex items-center justify-center z-20 text-white text-sm font-medium">
+            <div className="absolute inset-0 bg-black/35 flex items-center justify-center z-20 text-white text-sm font-medium">
               Отрисовка страницы…
             </div>
           )}
 
-          {/* Optional overlay grid */}
-          {showGrid && (
+          {!hasContent && !loading && (
+            <div className="text-center p-6 max-w-sm space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-white border border-[#EAE4DC] mx-auto flex items-center justify-center text-[#C85A3F]">
+                <Upload className="w-6 h-6" />
+              </div>
+              <div className="font-bold text-base text-[#1F1D1B]">Загрузите PDF-выкройку</div>
+              <p className="text-xs text-[#6E675F]">
+                Откройте любой скачанный файл A0 или A4. Можно двигать одним пальцем и масштабировать двумя пальцами без задержек.
+              </p>
+            </div>
+          )}
+
+          {showGrid && hasContent && (
             <div
               className="pointer-events-none absolute inset-0 z-10 opacity-25"
               style={{
@@ -426,24 +497,17 @@ export function ProjectorView() {
           )}
 
           <div
+            ref={stageRef}
             style={{
-              transform: `translate(${pan.x}px, ${pan.y}px) scaleX(${mirrored ? -1 : 1}) ${
-                isDemoMode ? `rotate(${rotation}deg)` : ''
-              }`,
+              display: hasContent ? 'block' : 'none',
+              willChange: 'transform',
               filter: inverted ? 'invert(1) contrast(1.4)' : 'none',
             }}
-            className="transition-filter duration-150 shadow-lg"
+            className="shadow-lg origin-center"
           >
             <canvas ref={canvasRef} className="block" />
           </div>
         </div>
-      </div>
-
-      {/* Quick calibration hint */}
-      <div className="rounded-xl bg-white border border-[#EAE4DC] p-3.5 text-xs text-[#6E675F] flex flex-wrap items-center justify-between gap-2">
-        <span>
-          <strong>Как откалибровать:</strong> включите полный экран, положите линейку на стол под луч проектора и подгоните масштаб (%), чтобы квадрат 10×10 см совпал с линейкой. Перетаскивайте выкройку пальцем или мышью.
-        </span>
       </div>
     </div>
   );

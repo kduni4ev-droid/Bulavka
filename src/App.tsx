@@ -1,11 +1,22 @@
-import { useEffect, useState } from 'react';
-import { Sliders, Projector, Layers, ClipboardCheck, RefreshCw, Compass } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  Sliders,
+  Projector,
+  Layers,
+  ClipboardCheck,
+  RefreshCw,
+  Compass,
+  UserCircle2,
+  Cloud,
+} from 'lucide-react';
 import { CatalogView } from './components/CatalogView';
 import { MachinesView } from './components/MachinesView';
 import { ProjectorView } from './components/ProjectorView';
 import { StashView } from './components/StashView';
 import { ProjectsView } from './components/ProjectsView';
 import { UpdateModal } from './components/UpdateModal';
+import { AuthModal } from './components/AuthModal';
 import { useLocalStorage } from './hooks/useLocalStorage';
 import { PROJECT_TEMPLATES } from './data/glossary';
 import {
@@ -13,8 +24,15 @@ import {
   getCurrentAppVersion,
   type ReleaseInfo,
 } from './services/updater';
+import {
+  loadUserDataFromCloud,
+  saveUserDataToCloud,
+  subscribeAuth,
+  type CloudUserData,
+} from './services/firebase';
 import type {
   UserMachine,
+  MachineSpec,
   StashItem,
   SewingProject,
   UserMeasurements,
@@ -23,74 +41,13 @@ import type {
 
 type MainTab = 'catalog' | 'machines' | 'projector' | 'stash' | 'projects';
 
-const DEFAULT_MEASUREMENTS: UserMeasurements = {
+// Clean empty defaults — no hardcoded demo data
+const EMPTY_MEASUREMENTS: UserMeasurements = {
   heightCm: 168,
-  bustCm: 90,
-  waistCm: 72,
-  hipsCm: 98,
+  bustCm: 88,
+  waistCm: 70,
+  hipsCm: 96,
 };
-
-const DEFAULT_GARAGE: UserMachine[] = [
-  { specId: 'janome-7524e', needleHours: 3, currentNeedle: 'Universal №80' },
-  { specId: 'juki-654de', needleHours: 5, currentNeedle: 'Stretch №80' },
-];
-
-const DEFAULT_STASH: StashItem[] = [
-  {
-    id: 'demo-stash-1',
-    name: 'Футер 3-нитка петля Графит',
-    fabricId: 'futer-3',
-    meters: 1.8,
-    widthCm: 180,
-    color: 'Тёмно-серый',
-    status: 'in_stock',
-    prewashed: true,
-    notes: 'Покупала на худи оверсайз, кашкорсе в тон есть',
-    createdAt: '2026-12-20',
-  },
-  {
-    id: 'demo-stash-2',
-    name: 'Вискоза штапель в мелкий цветок',
-    fabricId: 'viscose-silk',
-    meters: 1.6,
-    widthCm: 140,
-    color: 'Молочный с терракотовым принтом',
-    status: 'in_stock',
-    prewashed: false,
-    notes: 'Не забыть постирать при 30°C — даёт усадку!',
-    createdAt: '2026-12-22',
-  },
-  {
-    id: 'demo-stash-3',
-    name: 'Кулирка компакт-пенье Молочная',
-    fabricId: 'kulirka',
-    meters: 1.1,
-    widthCm: 180,
-    color: 'Молочный',
-    status: 'in_stock',
-    prewashed: true,
-    notes: 'На базовую футболку',
-    createdAt: '2026-12-24',
-  },
-];
-
-const DEFAULT_PROJECTS: SewingProject[] = [
-  {
-    id: 'demo-proj-1',
-    title: 'Свитшот из графитового футера',
-    template: PROJECT_TEMPLATES.sweatshirt.label,
-    stashItemId: 'demo-stash-1',
-    sizeLabel: '44 / рост 168',
-    status: 'in_progress',
-    adjustments: 'Удлинить рукав на 2 см, пояс из кашкорсе шириной 6 см.',
-    steps: PROJECT_TEMPLATES.sweatshirt.steps.map((s, idx) => ({
-      ...s,
-      id: `demo-st-${idx}`,
-      done: idx < 2,
-    })),
-    createdAt: '2026-12-24',
-  },
-];
 
 const NAV_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Sliders }[] = [
   { id: 'catalog', label: 'Каталог выкроек', shortLabel: 'Выкройки', icon: Compass },
@@ -102,41 +59,106 @@ const NAV_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof 
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('catalog');
+
+  // Use v2 keys so old demo data is wiped cleanly on upgrade
   const [measurements, setMeasurements] = useLocalStorage<UserMeasurements>(
-    'bulavka_measurements_v1',
-    DEFAULT_MEASUREMENTS
+    'bulavka_measurements_v2',
+    EMPTY_MEASUREMENTS
   );
   const [livePatterns, setLivePatterns] = useLocalStorage<ParsedPattern[]>(
-    'bulavka_live_patterns_v1',
+    'bulavka_live_patterns_v2',
     []
   );
-  const [garage, setGarage] = useLocalStorage<UserMachine[]>('bulavka_garage_v1', DEFAULT_GARAGE);
-  const [stash, setStash] = useLocalStorage<StashItem[]>('bulavka_stash_v1', DEFAULT_STASH);
-  const [projects, setProjects] = useLocalStorage<SewingProject[]>(
-    'bulavka_projects_v1',
-    DEFAULT_PROJECTS
+  const [garage, setGarage] = useLocalStorage<UserMachine[]>('bulavka_garage_v2', []);
+  const [customMachines, setCustomMachines] = useLocalStorage<MachineSpec[]>(
+    'bulavka_custom_machines_v2',
+    []
   );
+  const [stash, setStash] = useLocalStorage<StashItem[]>('bulavka_stash_v2', []);
+  const [projects, setProjects] = useLocalStorage<SewingProject[]>('bulavka_projects_v2', []);
+
+  // Firebase Auth + Cloud Sync state
+  const [user, setUser] = useState<User | null>(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
+  const skipNextCloudSaveRef = useRef(false);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState<string>('0.3.0');
+  const [appVersion, setAppVersion] = useState<string>('0.4.0');
   const [updateInfo, setUpdateInfo] = useState<ReleaseInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateToast, setUpdateToast] = useState<string>('');
 
+  // Load cloud state when user logs in
+  const pullFromCloud = useCallback(
+    async (uid: string) => {
+      setSyncStatus('syncing');
+      try {
+        const cloud = await loadUserDataFromCloud(uid);
+        if (cloud) {
+          skipNextCloudSaveRef.current = true;
+          if (Array.isArray(cloud.garage)) setGarage(cloud.garage);
+          if (Array.isArray(cloud.customMachines)) setCustomMachines(cloud.customMachines);
+          if (Array.isArray(cloud.stash)) setStash(cloud.stash);
+          if (Array.isArray(cloud.projects)) setProjects(cloud.projects);
+          if (cloud.measurements) setMeasurements(cloud.measurements);
+        }
+        setSyncStatus('synced');
+      } catch {
+        setSyncStatus('error');
+      }
+    },
+    [setGarage, setCustomMachines, setStash, setProjects, setMeasurements]
+  );
+
+  useEffect(() => {
+    const unsub = subscribeAuth((u) => {
+      setUser(u);
+      if (u) {
+        pullFromCloud(u.uid);
+      } else {
+        setSyncStatus('idle');
+      }
+    });
+    return unsub;
+  }, [pullFromCloud]);
+
+  // Debounced auto-save to Firestore when signed in
+  useEffect(() => {
+    if (!user) return;
+    if (skipNextCloudSaveRef.current) {
+      skipNextCloudSaveRef.current = false;
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setSyncStatus('syncing');
+      try {
+        const payload: CloudUserData = {
+          garage,
+          customMachines,
+          stash,
+          projects,
+          measurements,
+          updatedAt: new Date().toISOString(),
+        };
+        await saveUserDataToCloud(user.uid, payload);
+        setSyncStatus('synced');
+      } catch {
+        setSyncStatus('error');
+      }
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [user, garage, customMachines, stash, projects, measurements]);
+
   useEffect(() => {
     getCurrentAppVersion().then(setAppVersion);
-    // Silent update check on startup
     checkForUpdates()
       .then((info) => {
         setUpdateInfo(info);
-        if (info.hasUpdate) {
-          setShowUpdateModal(true);
-        }
+        if (info.hasUpdate) setShowUpdateModal(true);
       })
-      .catch(() => {
-        // Offline or network unavailable — ignore silently
-      });
+      .catch(() => {});
   }, []);
 
   const handleManualUpdateCheck = async () => {
@@ -157,6 +179,51 @@ export default function App() {
     } finally {
       setCheckingUpdate(false);
     }
+  };
+
+  const handleForceSync = async () => {
+    if (!user) return;
+    setSyncStatus('syncing');
+    try {
+      await saveUserDataToCloud(user.uid, {
+        garage,
+        customMachines,
+        stash,
+        projects,
+        measurements,
+        updatedAt: new Date().toISOString(),
+      });
+      setSyncStatus('synced');
+    } catch {
+      setSyncStatus('error');
+    }
+  };
+
+  const handleExportBackup = () => {
+    const data: CloudUserData = {
+      garage,
+      customMachines,
+      stash,
+      projects,
+      measurements,
+      updatedAt: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bulavka-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportBackup = (jsonText: string) => {
+    const parsed = JSON.parse(jsonText) as Partial<CloudUserData>;
+    if (Array.isArray(parsed.garage)) setGarage(parsed.garage);
+    if (Array.isArray(parsed.customMachines)) setCustomMachines(parsed.customMachines);
+    if (Array.isArray(parsed.stash)) setStash(parsed.stash);
+    if (Array.isArray(parsed.projects)) setProjects(parsed.projects);
+    if (parsed.measurements) setMeasurements(parsed.measurements);
   };
 
   const handleStartProjectFromStash = (item: StashItem) => {
@@ -246,30 +313,47 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-3 text-xs text-[#6E675F] space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-[#1F1D1B]">Версия v{appVersion}</span>
-            {updateInfo?.hasUpdate && (
-              <span className="px-1.5 py-0.5 rounded-full bg-[#C85A3F] text-white text-[10px] font-semibold">
-                v{updateInfo.latestVersion}
-              </span>
-            )}
-          </div>
-          <p>Работает 100% оффлайн. Все данные хранятся на устройстве.</p>
+        <div className="space-y-2.5">
+          {/* Account button */}
           <button
-            onClick={handleManualUpdateCheck}
-            disabled={checkingUpdate}
-            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-white border border-[#DDD5C9] text-[#1F1D1B] font-medium hover:border-[#C85A3F] disabled:opacity-60 transition"
+            onClick={() => setShowAuthModal(true)}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] hover:border-[#4B6B58] text-xs font-medium transition"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-            {checkingUpdate ? 'Проверяю…' : 'Проверить обновления'}
+            <span className="flex items-center gap-2 truncate">
+              {user ? (
+                <Cloud className="w-4 h-4 text-[#4B6B58] shrink-0" />
+              ) : (
+                <UserCircle2 className="w-4 h-4 text-[#6E675F] shrink-0" />
+              )}
+              <span className="truncate">{user ? user.email : 'Войти / Бэкап'}</span>
+            </span>
           </button>
-          {updateToast && <div className="text-[11px] text-[#4B6B58] font-medium">{updateToast}</div>}
+
+          {/* Version & Updater */}
+          <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-3 text-xs text-[#6E675F] space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[#1F1D1B]">Версия v{appVersion}</span>
+              {updateInfo?.hasUpdate && (
+                <span className="px-1.5 py-0.5 rounded-full bg-[#C85A3F] text-white text-[10px] font-semibold">
+                  v{updateInfo.latestVersion}
+                </span>
+              )}
+            </div>
+            <button
+              onClick={handleManualUpdateCheck}
+              disabled={checkingUpdate}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-white border border-[#DDD5C9] text-[#1F1D1B] font-medium hover:border-[#C85A3F] disabled:opacity-60 transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+              {checkingUpdate ? 'Проверяю…' : 'Проверить обновления'}
+            </button>
+            {updateToast && <div className="text-[11px] text-[#4B6B58] font-medium">{updateToast}</div>}
+          </div>
         </div>
       </aside>
 
       {/* Mobile Top Bar */}
-      <header className="md:hidden sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#EAE4DC] px-4 py-3 flex items-center justify-between">
+      <header className="md:hidden sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#EAE4DC] px-4 py-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <img
             src="./icon-192.png"
@@ -278,18 +362,31 @@ export default function App() {
           />
           <span className="font-bold text-base tracking-tight">Булавка</span>
         </div>
-        <button
-          onClick={handleManualUpdateCheck}
-          disabled={checkingUpdate}
-          className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full border transition ${
-            updateInfo?.hasUpdate
-              ? 'bg-[#C85A3F] text-white border-[#C85A3F]'
-              : 'bg-[#FAF8F5] border-[#EAE4DC] text-[#6E675F]'
-          }`}
-        >
-          <RefreshCw className={`w-3 h-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
-          {updateInfo?.hasUpdate ? `Обновить до v${updateInfo.latestVersion}` : `v${appVersion}`}
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => setShowAuthModal(true)}
+            className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full border transition ${
+              user
+                ? 'bg-[#4B6B58]/10 border-[#4B6B58]/30 text-[#2E4839]'
+                : 'bg-[#FAF8F5] border-[#EAE4DC] text-[#4A453F]'
+            }`}
+          >
+            {user ? <Cloud className="w-3.5 h-3.5" /> : <UserCircle2 className="w-3.5 h-3.5" />}
+            {user ? 'Облако' : 'Войти'}
+          </button>
+          <button
+            onClick={handleManualUpdateCheck}
+            disabled={checkingUpdate}
+            className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full border transition ${
+              updateInfo?.hasUpdate
+                ? 'bg-[#C85A3F] text-white border-[#C85A3F]'
+                : 'bg-[#FAF8F5] border-[#EAE4DC] text-[#6E675F]'
+            }`}
+          >
+            <RefreshCw className={`w-3 h-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
+            {updateInfo?.hasUpdate ? `v${updateInfo.latestVersion}` : `v${appVersion}`}
+          </button>
+        </div>
       </header>
 
       {updateToast && (
@@ -311,7 +408,14 @@ export default function App() {
               onOpenProjector={() => setActiveTab('projector')}
             />
           )}
-          {activeTab === 'machines' && <MachinesView garage={garage} setGarage={setGarage} />}
+          {activeTab === 'machines' && (
+            <MachinesView
+              garage={garage}
+              setGarage={setGarage}
+              customMachines={customMachines}
+              setCustomMachines={setCustomMachines}
+            />
+          )}
           {activeTab === 'projector' && <ProjectorView />}
           {activeTab === 'stash' && (
             <StashView
@@ -347,9 +451,20 @@ export default function App() {
           })}
         </div>
       </nav>
-      {/* Update Modal */}
+
+      {/* Modals */}
       {showUpdateModal && (
         <UpdateModal release={updateInfo} onClose={() => setShowUpdateModal(false)} />
+      )}
+      {showAuthModal && (
+        <AuthModal
+          user={user}
+          syncStatus={syncStatus}
+          onClose={() => setShowAuthModal(false)}
+          onForceSync={handleForceSync}
+          onExportBackup={handleExportBackup}
+          onImportBackup={handleImportBackup}
+        />
       )}
     </div>
   );

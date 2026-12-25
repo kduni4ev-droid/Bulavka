@@ -150,39 +150,39 @@ export function MachinesView({
       </div>
 
       {/* Sub-navigation pills */}
-      <div className="flex gap-1.5 bg-[#EFEAE2] p-1 rounded-xl w-full sm:w-fit">
+      <div className="grid grid-cols-3 sm:flex gap-1 bg-[#EFEAE2] p-1 rounded-xl w-full sm:w-fit">
         <button
           onClick={() => setSubTab('calculator')}
-          className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition ${
+          className={`flex items-center justify-center gap-1 px-2 sm:px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition min-w-0 ${
             subTab === 'calculator'
               ? 'bg-white text-[#1F1D1B] shadow-xs'
               : 'text-[#6E675F] hover:text-[#1F1D1B]'
           }`}
         >
-          <Sliders className="w-4 h-4" />
-          Калькулятор
+          <Sliders className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">Настройки</span>
         </button>
         <button
           onClick={() => setSubTab('troubleshoot')}
-          className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition ${
+          className={`flex items-center justify-center gap-1 px-2 sm:px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition min-w-0 ${
             subTab === 'troubleshoot'
               ? 'bg-white text-[#1F1D1B] shadow-xs'
               : 'text-[#6E675F] hover:text-[#1F1D1B]'
           }`}
         >
-          <AlertTriangle className="w-4 h-4" />
-          Диагностика
+          <AlertTriangle className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">Диагностика</span>
         </button>
         <button
           onClick={() => setSubTab('garage')}
-          className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition ${
+          className={`flex items-center justify-center gap-1 px-2 sm:px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition min-w-0 ${
             subTab === 'garage'
               ? 'bg-white text-[#1F1D1B] shadow-xs'
               : 'text-[#6E675F] hover:text-[#1F1D1B]'
           }`}
         >
-          <Wrench className="w-4 h-4" />
-          Мой гараж ({garage.length})
+          <Wrench className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">Гараж ({garage.length})</span>
         </button>
       </div>
 
@@ -190,8 +190,8 @@ export function MachinesView({
       {subTab === 'calculator' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Selectors */}
-          <div className="lg:col-span-5 space-y-4">
-            <div className="bg-white border border-[#EAE4DC] rounded-2xl p-4 space-y-4">
+          <div className="lg:col-span-5 space-y-4 min-w-0">
+            <div className="bg-white border border-[#EAE4DC] rounded-2xl p-4 space-y-4 overflow-hidden">
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#6E675F] mb-2">
                   1. Выберите вашу машину
@@ -221,7 +221,7 @@ export function MachinesView({
                 <select
                   value={selectedMachineId}
                   onChange={(e) => setSelectedMachineId(e.target.value)}
-                  className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#C85A3F]/30 focus:border-[#C85A3F]"
+                  className="w-full max-w-full min-w-0 rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#C85A3F]/30 focus:border-[#C85A3F]"
                 >
                   {customMachines.length > 0 && (
                     <optgroup label="Мои добавленные модели">
@@ -267,20 +267,20 @@ export function MachinesView({
                       <button
                         key={f.id}
                         onClick={() => setSelectedFabricId(f.id)}
-                        className={`text-left px-3.5 py-2.5 rounded-xl border transition flex items-center justify-between ${
+                        className={`text-left px-3 py-2.5 rounded-xl border transition flex items-center justify-between gap-2 min-w-0 ${
                           active
                             ? 'bg-[#C85A3F]/8 border-[#C85A3F] text-[#1F1D1B]'
                             : 'bg-[#FAF8F5] border-transparent hover:border-[#DDD5C9] text-[#3F3A35]'
                         }`}
                       >
-                        <div>
-                          <div className="text-sm font-medium">{f.name}</div>
-                          <div className="text-xs text-[#7B746B]">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium truncate">{f.name}</div>
+                          <div className="text-xs text-[#7B746B] truncate">
                             {f.groupLabel} · {f.weight}
                           </div>
                         </div>
-                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-white border border-[#EAE4DC] text-[#6E675F]">
-                          растяж: {f.stretch}
+                        <span className="shrink-0 text-[11px] px-2 py-0.5 rounded-full bg-white border border-[#EAE4DC] text-[#6E675F]">
+                          {f.stretch}
                         </span>
                       </button>
                     );
@@ -291,8 +291,8 @@ export function MachinesView({
           </div>
 
           {/* Result Card */}
-          <div className="lg:col-span-7 space-y-4">
-            <div className="bg-white border border-[#EAE4DC] rounded-2xl p-5 shadow-xs space-y-5">
+          <div className="lg:col-span-7 space-y-4 min-w-0">
+            <div className="bg-white border border-[#EAE4DC] rounded-2xl p-4 sm:p-5 shadow-xs space-y-5 overflow-hidden">
               <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#F0EAE2] pb-4">
                 <div>
                   <span
@@ -598,13 +598,13 @@ export function MachinesView({
       {/* SUBTAB 3: GARAGE */}
       {subTab === 'garage' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <p className="text-sm text-[#6E675F]">
               Добавьте свою технику, чтобы быстро открывать её в калькуляторе и следить за заменой игл (рекомендуется каждые 8 часов шитья).
             </p>
             <button
               onClick={() => setShowAddMachine((v) => !v)}
-              className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#C85A3F] text-white text-sm font-medium hover:bg-[#B24D34] transition"
+              className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#C85A3F] text-white text-sm font-medium hover:bg-[#B24D34] transition"
             >
               <Plus className="w-4 h-4" />
               Добавить

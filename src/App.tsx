@@ -84,7 +84,7 @@ export default function App() {
   const skipNextCloudSaveRef = useRef(false);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState<string>('0.4.0');
+  const [appVersion, setAppVersion] = useState<string>('0.5.0');
   const [updateInfo, setUpdateInfo] = useState<ReleaseInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -275,7 +275,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-[#FAF8F5] text-[#1F1D1B]">
+    <div className="min-h-screen w-full overflow-x-hidden flex flex-col md:flex-row bg-[#FAF8F5] text-[#1F1D1B]">
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white border-r border-[#EAE4DC] p-4 justify-between">
         <div className="space-y-6">
@@ -396,7 +396,7 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 md:pl-64 pb-24 md:pb-8">
+      <main className="flex-1 min-w-0 w-full overflow-x-hidden md:pl-64 pb-24 md:pb-8">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7">
           {activeTab === 'catalog' && (
             <CatalogView

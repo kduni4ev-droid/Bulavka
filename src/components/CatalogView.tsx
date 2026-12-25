@@ -23,6 +23,10 @@ import {
   fetchGitHubPatterns,
   fetchLiveOpenPatterns,
 } from '../services/patternCatalog';
+import {
+  loadCloudCommunityReviews,
+  publishCloudCommunityReview,
+} from '../services/firebase';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import type {
   CommunityReview,
@@ -78,6 +82,26 @@ const AUDIENCE_LABELS: Record<PatternAudience | 'all', string> = {
 
 const PAGE_SIZE = 30;
 
+interface CatalogFilters {
+  subTab: 'patterns' | 'community';
+  search: string;
+  category: PatternCategory | 'all';
+  fabricGroup: FabricGroup | 'all';
+  difficulty: PatternDifficulty | 'all';
+  audience: PatternAudience | 'all';
+  langFilter: 'all' | 'ru' | 'en';
+}
+
+const DEFAULT_FILTERS: CatalogFilters = {
+  subTab: 'patterns',
+  search: '',
+  category: 'all',
+  fabricGroup: 'all',
+  difficulty: 'all',
+  audience: 'all',
+  langFilter: 'all',
+};
+
 export function CatalogView({
   measurements,
   setMeasurements,
@@ -86,14 +110,20 @@ export function CatalogView({
   onAdoptPatternToProject,
   onOpenProjector,
 }: CatalogViewProps) {
-  const [subTab, setSubTab] = useState<'patterns' | 'community'>('patterns');
+  const [filters, setFilters] = useLocalStorage<CatalogFilters>(
+    'bulavka_catalog_filters_v1',
+    DEFAULT_FILTERS
+  );
+  const { subTab, search, category, fabricGroup, difficulty, audience, langFilter } = filters;
 
-  const [search, setSearch] = useState('');
-  const [category, setCategory] = useState<PatternCategory | 'all'>('all');
-  const [fabricGroup, setFabricGroup] = useState<FabricGroup | 'all'>('all');
-  const [difficulty, setDifficulty] = useState<PatternDifficulty | 'all'>('all');
-  const [audience, setAudience] = useState<PatternAudience | 'all'>('all');
-  const [langFilter, setLangFilter] = useState<'all' | 'ru' | 'en'>('all');
+  const setSubTab = (v: 'patterns' | 'community') => setFilters((f) => ({ ...f, subTab: v }));
+  const setSearch = (v: string) => setFilters((f) => ({ ...f, search: v }));
+  const setCategory = (v: PatternCategory | 'all') => setFilters((f) => ({ ...f, category: v }));
+  const setFabricGroup = (v: FabricGroup | 'all') => setFilters((f) => ({ ...f, fabricGroup: v }));
+  const setDifficulty = (v: PatternDifficulty | 'all') => setFilters((f) => ({ ...f, difficulty: v }));
+  const setAudience = (v: PatternAudience | 'all') => setFilters((f) => ({ ...f, audience: v }));
+  const setLangFilter = (v: 'all' | 'ru' | 'en') => setFilters((f) => ({ ...f, langFilter: v }));
+
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
 
   const [showMeasurements, setShowMeasurements] = useState(false);
@@ -120,13 +150,13 @@ export function CatalogView({
   const [revFilterSize, setRevFilterSize] = useState<string>('all');
 
   useEffect(() => {
-    fetchCommunityReviews()
-      .then((list) => {
-        if (list.length > 0) setGithubReviews(list);
-      })
-      .catch(() => {
-        // Offline — use cached reviews
-      });
+    Promise.all([
+      loadCloudCommunityReviews().catch(() => []),
+      fetchCommunityReviews().catch(() => []),
+    ]).then(([cloudRevs, ghRevs]) => {
+      const merged = [...cloudRevs, ...ghRevs];
+      if (merged.length > 0) setGithubReviews(merged);
+    });
   }, [setGithubReviews]);
 
   const allPatterns = useMemo(() => {
@@ -221,12 +251,11 @@ export function CatalogView({
     }
   };
 
-  const handleAddReview = (e: React.FormEvent) => {
+  const handleAddReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!revPatternTitle.trim() || !revAdjustments.trim()) return;
     const fitEst = calculateFitAdjustment(allPatterns[0], measurements);
-    const newRev: CommunityReview = {
-      id: `local-rev-${Date.now()}`,
+    const reviewPayload: Omit<CommunityReview, 'id'> = {
       patternId: 'custom',
       patternTitle: revPatternTitle.trim(),
       author: revAuthor.trim() || 'Швея Булавки',
@@ -237,7 +266,16 @@ export function CatalogView({
       adjustments: revAdjustments.trim(),
       createdAt: new Date().toISOString().slice(0, 10),
     };
+    const newRev: CommunityReview = {
+      ...reviewPayload,
+      id: `local-rev-${Date.now()}`,
+    };
     setLocalReviews((prev) => [newRev, ...prev]);
+    try {
+      await publishCloudCommunityReview(reviewPayload);
+    } catch {
+      // Saved locally even if not signed in or offline
+    }
     setRevPatternTitle('');
     setRevFabric('');
     setRevAdjustments('');

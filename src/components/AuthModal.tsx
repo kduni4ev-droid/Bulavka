@@ -12,7 +12,7 @@ import {
   CheckCircle2,
   RefreshCw,
 } from 'lucide-react';
-import { isFirebaseConfigured } from '../config/firebaseConfig';
+import { isFirebaseConfigured, YANDEX_CLIENT_ID } from '../config/firebaseConfig';
 import { loginWithEmail, logoutAccount, registerWithEmail } from '../services/firebase';
 
 interface AuthModalProps {
@@ -202,6 +202,26 @@ export function AuthModal({
             >
               {mode === 'login' ? <LogIn className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
               {loading ? 'Подождите…' : mode === 'login' ? 'Войти в облако' : 'Создать аккаунт'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!YANDEX_CLIENT_ID) {
+                  setInfo(
+                    'Для входа через Яндекс нужен ClientID с oauth.yandex.ru/client/new — как только добавим его, кнопка заработает в один клик.'
+                  );
+                  return;
+                }
+                const redirectUri = encodeURIComponent(window.location.origin);
+                window.location.href = `https://oauth.yandex.ru/authorize?response_type=token&client_id=${YANDEX_CLIENT_ID}&redirect_uri=${redirectUri}`;
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#FC3F1D] text-white text-sm font-semibold hover:bg-[#E23516] transition"
+            >
+              <span className="w-5 h-5 rounded-full bg-white text-[#FC3F1D] font-extrabold text-xs flex items-center justify-center">
+                Я
+              </span>
+              Войти через Яндекс
             </button>
           </form>
         )}

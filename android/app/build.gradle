@@ -13,8 +13,8 @@ android {
     defaultConfig {
         applicationId "app.bulavka.sewing"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode project.hasProperty('appVersionCode') ? project.property('appVersionCode').toInteger() : 1
-        versionName project.hasProperty('appVersionName') ? project.property('appVersionName') : "0.1.0"
+        versionCode project.hasProperty('appVersionCode') ? project.property('appVersionCode').toInteger() : 2
+        versionName project.hasProperty('appVersionName') ? project.property('appVersionName') : "0.2.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -24,18 +24,19 @@ android {
     }
     signingConfigs {
         release {
-            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
-                storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
-                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            def ksFile = file("bulavka-release.jks")
+            if (ksFile.exists()) {
+                storeFile ksFile
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "bulavka2026"
+                keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: "bulavka"
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: "bulavka2026"
             }
         }
     }
     buildTypes {
         release {
             minifyEnabled false
-            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
+            if (file("bulavka-release.jks").exists()) {
                 signingConfig signingConfigs.release
             }
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'

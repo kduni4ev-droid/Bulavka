@@ -1,0 +1,7 @@
+{
+  "version": "0.2.0",
+  "versionCode": 2,
+  "publishedAt": "2026-12-25",
+  "apkUrl": "https://raw.githubusercontent.com/kduni4ev-droid/Bulavka/main/releases/Bulavka.apk",
+  "notes": "• Открытый каталог на 100 выкроек (Шкатулка, Tiana's Closet, So Sew Easy, SewModernKids) с фильтрами по категориям, тканям и сложности\n• Подгонка любой выкройки под ваши мерки (RU/EU/US, совмещение размеров, коррекция по росту)\n• Встроенное автообновление прямо из репозитория GitHub"
+}

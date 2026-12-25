@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Sliders, Projector, Layers, ClipboardCheck, RefreshCw } from 'lucide-react';
+import { Sliders, Projector, Layers, ClipboardCheck, RefreshCw, Compass } from 'lucide-react';
+import { CatalogView } from './components/CatalogView';
 import { MachinesView } from './components/MachinesView';
 import { ProjectorView } from './components/ProjectorView';
 import { StashView } from './components/StashView';
@@ -12,9 +13,22 @@ import {
   getCurrentAppVersion,
   type ReleaseInfo,
 } from './services/updater';
-import type { UserMachine, StashItem, SewingProject } from './types';
+import type {
+  UserMachine,
+  StashItem,
+  SewingProject,
+  UserMeasurements,
+  ParsedPattern,
+} from './types';
 
-type MainTab = 'machines' | 'projector' | 'stash' | 'projects';
+type MainTab = 'catalog' | 'machines' | 'projector' | 'stash' | 'projects';
+
+const DEFAULT_MEASUREMENTS: UserMeasurements = {
+  heightCm: 168,
+  bustCm: 90,
+  waistCm: 72,
+  hipsCm: 98,
+};
 
 const DEFAULT_GARAGE: UserMachine[] = [
   { specId: 'janome-7524e', needleHours: 3, currentNeedle: 'Universal №80' },
@@ -79,6 +93,7 @@ const DEFAULT_PROJECTS: SewingProject[] = [
 ];
 
 const NAV_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Sliders }[] = [
+  { id: 'catalog', label: 'Каталог выкроек', shortLabel: 'Выкройки', icon: Compass },
   { id: 'machines', label: 'Машинки и Настройки', shortLabel: 'Машинки', icon: Sliders },
   { id: 'projector', label: 'Проектор PDF', shortLabel: 'Проектор', icon: Projector },
   { id: 'stash', label: 'Склад тканей', shortLabel: 'Склад', icon: Layers },
@@ -86,7 +101,15 @@ const NAV_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof 
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<MainTab>('machines');
+  const [activeTab, setActiveTab] = useState<MainTab>('catalog');
+  const [measurements, setMeasurements] = useLocalStorage<UserMeasurements>(
+    'bulavka_measurements_v1',
+    DEFAULT_MEASUREMENTS
+  );
+  const [livePatterns, setLivePatterns] = useLocalStorage<ParsedPattern[]>(
+    'bulavka_live_patterns_v1',
+    []
+  );
   const [garage, setGarage] = useLocalStorage<UserMachine[]>('bulavka_garage_v1', DEFAULT_GARAGE);
   const [stash, setStash] = useLocalStorage<StashItem[]>('bulavka_stash_v1', DEFAULT_STASH);
   const [projects, setProjects] = useLocalStorage<SewingProject[]>(
@@ -95,7 +118,7 @@ export default function App() {
   );
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState<string>('0.1.0');
+  const [appVersion, setAppVersion] = useState<string>('0.2.0');
   const [updateInfo, setUpdateInfo] = useState<ReleaseInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -152,6 +175,32 @@ export default function App() {
         id: `st-${Date.now()}-${idx}`,
         done: idx === 0 && item.prewashed,
       })),
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    setProjects((prev) => [newProj, ...prev]);
+    setActiveTab('projects');
+  };
+
+  const handleAdoptPatternToProject = (
+    pattern: ParsedPattern,
+    adjustmentsSummary: string,
+    sizeLabel: string
+  ) => {
+    const tpl =
+      pattern.category === 'knitwear'
+        ? PROJECT_TEMPLATES.sweatshirt
+        : pattern.category === 'skirt' || pattern.category === 'pants'
+          ? PROJECT_TEMPLATES.skirt
+          : PROJECT_TEMPLATES.dress;
+
+    const newProj: SewingProject = {
+      id: `proj-${Date.now()}`,
+      title: pattern.title,
+      template: `${tpl.label} (${pattern.sourceName})`,
+      sizeLabel,
+      status: 'in_progress',
+      adjustments: adjustmentsSummary,
+      steps: tpl.steps.map((s, idx) => ({ ...s, id: `st-${Date.now()}-${idx}` })),
       createdAt: new Date().toISOString().slice(0, 10),
     };
     setProjects((prev) => [newProj, ...prev]);
@@ -252,6 +301,16 @@ export default function App() {
       {/* Main Content */}
       <main className="flex-1 md:pl-64 pb-24 md:pb-8">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7">
+          {activeTab === 'catalog' && (
+            <CatalogView
+              measurements={measurements}
+              setMeasurements={setMeasurements}
+              livePatterns={livePatterns}
+              setLivePatterns={setLivePatterns}
+              onAdoptPatternToProject={handleAdoptPatternToProject}
+              onOpenProjector={() => setActiveTab('projector')}
+            />
+          )}
           {activeTab === 'machines' && <MachinesView garage={garage} setGarage={setGarage} />}
           {activeTab === 'projector' && <ProjectorView />}
           {activeTab === 'stash' && (
@@ -269,7 +328,7 @@ export default function App() {
 
       {/* Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#EAE4DC] safe-bottom">
-        <div className="grid grid-cols-4">
+        <div className="grid grid-cols-5">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

@@ -1,11 +1,12 @@
 {
   "name": "bulavka",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "parse:patterns": "node scripts/parse-patterns.mjs",
     "lint": "oxlint",
     "preview": "vite preview"
   },

@@ -3,7 +3,9 @@ import type { PluginListenerHandle } from '@capacitor/core';
 
 export const GITHUB_OWNER = 'kduni4ev-droid';
 export const GITHUB_REPO = 'Bulavka';
-export const WEB_APP_VERSION = '0.1.0';
+export const WEB_APP_VERSION = '0.2.0';
+
+const RAW_BASE = `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/main/releases`;
 
 interface AppUpdaterPluginInterface {
   getVersion(): Promise<{ versionName: string; versionCode: number }>;
@@ -71,47 +73,43 @@ export async function getCurrentAppVersion(): Promise<string> {
 
 export async function checkForUpdates(): Promise<ReleaseInfo> {
   const currentVersion = await getCurrentAppVersion();
-  const apiUrl = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
+  const manifestUrl = `${RAW_BASE}/version.json?t=${Date.now()}`;
 
-  const response = await fetch(apiUrl, {
-    headers: { Accept: 'application/vnd.github+json' },
-    cache: 'no-store',
-  });
+  const response = await fetch(manifestUrl, { cache: 'no-store' });
 
   if (response.status === 404) {
     return {
       latestVersion: currentVersion,
       currentVersion,
       hasUpdate: false,
-      releaseUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`,
-      apkUrl: null,
+      releaseUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}`,
+      apkUrl: `${RAW_BASE}/Bulavka.apk`,
       releaseNotes: '',
       publishedAt: '',
     };
   }
 
   if (!response.ok) {
-    throw new Error(`GitHub API вернул статус ${response.status}`);
+    throw new Error(`Ошибка проверки обновлений (HTTP ${response.status})`);
   }
 
   const data = (await response.json()) as {
-    tag_name?: string;
-    html_url?: string;
-    body?: string;
-    published_at?: string;
-    assets?: { name: string; browser_download_url: string }[];
+    version?: string;
+    apkUrl?: string;
+    notes?: string;
+    publishedAt?: string;
   };
 
-  const latestVersion = (data.tag_name || currentVersion).replace(/^v/i, '');
-  const apkAsset = data.assets?.find((a) => a.name.toLowerCase().endsWith('.apk'));
+  const latestVersion = (data.version || currentVersion).replace(/^v/i, '');
+  const apkUrl = data.apkUrl || `${RAW_BASE}/Bulavka.apk`;
 
   return {
     latestVersion,
     currentVersion,
     hasUpdate: isNewerVersion(latestVersion, currentVersion),
-    releaseUrl: data.html_url || `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`,
-    apkUrl: apkAsset?.browser_download_url || null,
-    releaseNotes: data.body || 'Исправления и улучшения приложения Булавка.',
-    publishedAt: data.published_at ? data.published_at.slice(0, 10) : '',
+    releaseUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/blob/main/releases/Bulavka.apk`,
+    apkUrl,
+    releaseNotes: data.notes || 'Обновление приложения Булавка.',
+    publishedAt: data.publishedAt || '',
   };
 }

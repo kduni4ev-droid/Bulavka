@@ -109,3 +109,40 @@ export interface GlossaryTerm {
   short: string;
   details: string;
 }
+
+export type PatternCategory =
+  | 'dress'
+  | 'top'
+  | 'skirt'
+  | 'pants'
+  | 'outerwear'
+  | 'knitwear'
+  | 'accessories';
+
+export type PatternDifficulty = 'beginner' | 'intermediate' | 'advanced';
+export type PatternAudience = 'women' | 'kids' | 'unisex';
+
+export interface ParsedPattern {
+  id: string;
+  title: string;
+  excerpt: string;
+  sourceName: string;
+  sourceUrl: string;
+  imageUrl: string;
+  language: 'ru' | 'en';
+  sizeRange: string;
+  baseHeightCm: number;
+  category: PatternCategory;
+  audience: PatternAudience;
+  fabricGroup: FabricGroup;
+  difficulty: PatternDifficulty;
+  recommendedMeters: number;
+}
+
+export interface UserMeasurements {
+  heightCm: number;
+  bustCm: number;
+  waistCm: number;
+  hipsCm: number;
+}
+

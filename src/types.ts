@@ -100,6 +100,9 @@ export interface SewingProject {
   sizeLabel: string;
   status: 'planned' | 'in_progress' | 'done';
   adjustments: string;
+  pdfStorageId?: string;
+  pdfFileName?: string;
+  sourceUrl?: string;
   steps: ProjectStep[];
   createdAt: string;
 }
@@ -125,6 +128,7 @@ export type PatternAudience = 'women' | 'kids' | 'unisex';
 export interface ParsedPattern {
   id: string;
   title: string;
+  originalTitle?: string;
   excerpt: string;
   sourceName: string;
   sourceUrl: string;

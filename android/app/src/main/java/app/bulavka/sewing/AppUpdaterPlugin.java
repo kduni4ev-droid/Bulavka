@@ -56,8 +56,8 @@ public class AppUpdaterPlugin extends Plugin {
             return;
         }
 
-        // If URL directly points to a PDF, download natively without WebView
-        if (urlStr.toLowerCase().contains(".pdf")) {
+        // If URL directly points to a PDF or Google Drive direct download, download natively without WebView
+        if (urlStr.toLowerCase().contains(".pdf") || urlStr.contains("export=download")) {
             executor.execute(() -> downloadPdfToBase64(urlStr, null, null, call));
             return;
         }

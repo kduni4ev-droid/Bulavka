@@ -29,7 +29,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 const MAX_CANVAS_PX = 3200;
 
 interface ProjectorViewProps {
-  externalPdf?: { name: string; bytes: Uint8Array } | null;
+  externalPdf?: { name: string; bytes: Uint8Array; openPrint?: boolean } | null;
 }
 
 export function ProjectorView({ externalPdf }: ProjectorViewProps) {
@@ -217,6 +217,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         panRef.current = { x: 0, y: 0 };
         setScalePercent(100);
         setRotation(0);
+        if (externalPdf.openPrint) setShowPrintPanel(true);
       })
       .catch(() => {
         if (!cancelled) setError('Не удалось открыть скачанный PDF-файл.');

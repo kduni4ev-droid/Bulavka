@@ -25,6 +25,7 @@ import {
   fetchLiveOpenPatterns,
 } from '../services/patternCatalog';
 import { AppUpdater } from '../services/updater';
+import { savePdfToStore } from '../services/pdfStore';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import type {
   FabricGroup,
@@ -40,9 +41,13 @@ interface CatalogViewProps {
   setMeasurements: React.Dispatch<React.SetStateAction<UserMeasurements>>;
   livePatterns: ParsedPattern[];
   setLivePatterns: React.Dispatch<React.SetStateAction<ParsedPattern[]>>;
-  onAdoptPatternToProject: (pattern: ParsedPattern, adjustmentsSummary: string, sizeLabel: string) => void;
-  onOpenProjector: () => void;
-  onOpenPdfInProjector: (name: string, bytes: Uint8Array) => void;
+  onAdoptPatternToProject: (
+    pattern: ParsedPattern,
+    adjustmentsSummary: string,
+    sizeLabel: string,
+    pdfMeta?: { storageId: string; fileName: string }
+  ) => void;
+  onOpenPdfInProjector: (name: string, bytes: Uint8Array, openPrint?: boolean) => void;
 }
 
 const CATEGORY_LABELS: Record<PatternCategory | 'all', string> = {
@@ -87,7 +92,7 @@ interface CatalogFilters {
   fabricGroup: FabricGroup | 'all';
   difficulty: PatternDifficulty | 'all';
   audience: PatternAudience | 'all';
-  langFilter: 'all' | 'ru' | 'en';
+  onlyDirectPdf: boolean;
 }
 
 const DEFAULT_FILTERS: CatalogFilters = {
@@ -97,7 +102,7 @@ const DEFAULT_FILTERS: CatalogFilters = {
   fabricGroup: 'all',
   difficulty: 'all',
   audience: 'all',
-  langFilter: 'all',
+  onlyDirectPdf: false,
 };
 
 export function CatalogView({
@@ -106,14 +111,13 @@ export function CatalogView({
   livePatterns,
   setLivePatterns,
   onAdoptPatternToProject,
-  onOpenProjector,
   onOpenPdfInProjector,
 }: CatalogViewProps) {
   const [filters, setFilters] = useLocalStorage<CatalogFilters>(
-    'bulavka_catalog_filters_v2',
+    'bulavka_catalog_filters_v3',
     DEFAULT_FILTERS
   );
-  const { subTab, search, category, fabricGroup, difficulty, audience, langFilter } = filters;
+  const { subTab, search, category, fabricGroup, difficulty, audience, onlyDirectPdf } = filters;
 
   const setSubTab = (v: 'patterns' | 'builder' | 'journal') => setFilters((f) => ({ ...f, subTab: v }));
   const setSearch = (v: string) => setFilters((f) => ({ ...f, search: v }));
@@ -121,7 +125,7 @@ export function CatalogView({
   const setFabricGroup = (v: FabricGroup | 'all') => setFilters((f) => ({ ...f, fabricGroup: v }));
   const setDifficulty = (v: PatternDifficulty | 'all') => setFilters((f) => ({ ...f, difficulty: v }));
   const setAudience = (v: PatternAudience | 'all') => setFilters((f) => ({ ...f, audience: v }));
-  const setLangFilter = (v: 'all' | 'ru' | 'en') => setFilters((f) => ({ ...f, langFilter: v }));
+  const setOnlyDirectPdf = (v: boolean) => setFilters((f) => ({ ...f, onlyDirectPdf: v }));
 
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
 
@@ -133,12 +137,22 @@ export function CatalogView({
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [pdfError, setPdfError] = useState('');
 
-  const handleDownloadAndViewPdf = async (pattern: ParsedPattern) => {
+  const handleDownloadAndSaveToProject = async (pattern: ParsedPattern, openProjectorAfter: boolean) => {
     setPdfError('');
     const targetUrl = pattern.pdfUrl || pattern.sourceUrl;
+    const fit = calculateFitAdjustment(pattern, measurements);
+    const summary = [
+      fit.gradingSummary,
+      ...fit.heightAdjustments,
+      `Рекомендуемый припуск: ${fit.recommendedAllowanceMm} мм`,
+      `Источник: ${pattern.sourceUrl}`,
+    ].join('\n');
+    const sizeLbl = `RU ${fit.bustSize.ru}/${fit.hipsSize.ru} · рост ${measurements.heightCm}`;
 
     if (!Capacitor.isNativePlatform()) {
       window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      onAdoptPatternToProject(pattern, summary, sizeLbl);
+      setSelectedPattern(null);
       return;
     }
 
@@ -150,8 +164,16 @@ export function CatalogView({
       for (let i = 0; i < binStr.length; i++) {
         bytes[i] = binStr.charCodeAt(i);
       }
+      const storageId = `pdf-${Date.now()}`;
+      const pdfName = res.fileName || `${pattern.title}.pdf`;
+      await savePdfToStore(storageId, pdfName, bytes);
+
       setSelectedPattern(null);
-      onOpenPdfInProjector(res.fileName || `${pattern.title}.pdf`, bytes);
+      if (openProjectorAfter) {
+        onOpenPdfInProjector(pdfName, bytes, false);
+      } else {
+        onAdoptPatternToProject(pattern, summary, sizeLbl, { storageId, fileName: pdfName });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Не удалось загрузить PDF';
       if (!msg.includes('отменено')) {
@@ -180,10 +202,11 @@ export function CatalogView({
       if (fabricGroup !== 'all' && p.fabricGroup !== fabricGroup) return false;
       if (difficulty !== 'all' && p.difficulty !== difficulty) return false;
       if (audience !== 'all' && p.audience !== audience) return false;
-      if (langFilter !== 'all' && p.language !== langFilter) return false;
+      if (onlyDirectPdf && !p.pdfUrl) return false;
       if (
         q &&
         !p.title.toLowerCase().includes(q) &&
+        !(p.originalTitle || '').toLowerCase().includes(q) &&
         !p.excerpt.toLowerCase().includes(q) &&
         !p.sourceName.toLowerCase().includes(q)
       ) {
@@ -191,7 +214,7 @@ export function CatalogView({
       }
       return true;
     });
-  }, [allPatterns, search, category, fabricGroup, difficulty, audience, langFilter]);
+  }, [allPatterns, search, category, fabricGroup, difficulty, audience, onlyDirectPdf]);
 
   const displayedPatterns = filtered.slice(0, visibleCount);
 
@@ -486,18 +509,20 @@ export function CatalogView({
                 ))}
               </select>
 
-              <select
-                value={langFilter}
-                onChange={(e) => {
-                  setLangFilter(e.target.value as 'all' | 'ru' | 'en');
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyDirectPdf(!onlyDirectPdf);
                   setVisibleCount(PAGE_SIZE);
                 }}
-                className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-2 text-xs font-medium focus:outline-none focus:border-[#C85A3F] col-span-2 sm:col-span-1"
+                className={`rounded-xl border px-2.5 py-2 text-xs font-semibold transition col-span-2 sm:col-span-1 ${
+                  onlyDirectPdf
+                    ? 'bg-[#4B6B58] text-white border-[#4B6B58]'
+                    : 'bg-[#FAF8F5] border-[#EAE4DC] text-[#2E4839] hover:border-[#4B6B58]'
+                }`}
               >
-                <option value="all">Все источники</option>
-                <option value="ru">Русские (Шкатулка)</option>
-                <option value="en">Зарубежные (EN)</option>
-              </select>
+                {onlyDirectPdf ? '⚡ Прямой PDF ✓' : '⚡ Только прямой PDF'}
+              </button>
             </div>
 
             <div className="flex items-center justify-between text-xs text-[#7B746B]">
@@ -509,7 +534,7 @@ export function CatalogView({
                 fabricGroup !== 'all' ||
                 difficulty !== 'all' ||
                 audience !== 'all' ||
-                langFilter !== 'all' ||
+                onlyDirectPdf ||
                 search) && (
                 <button
                   onClick={() => {
@@ -517,7 +542,7 @@ export function CatalogView({
                     setFabricGroup('all');
                     setDifficulty('all');
                     setAudience('all');
-                    setLangFilter('all');
+                    setOnlyDirectPdf(false);
                     setSearch('');
                     setVisibleCount(PAGE_SIZE);
                   }}
@@ -564,9 +589,15 @@ export function CatalogView({
                             <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-black/65 text-white text-[10px] font-medium backdrop-blur-xs">
                               {p.sourceName}
                             </span>
-                            <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-white/90 text-[#1F1D1B] text-[10px] font-semibold">
-                              ~{p.recommendedMeters} м
-                            </span>
+                            {p.pdfUrl ? (
+                              <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-[#4B6B58] text-white text-[10px] font-semibold">
+                                ⚡ PDF
+                              </span>
+                            ) : (
+                              <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-white/90 text-[#1F1D1B] text-[10px] font-semibold">
+                                ~{p.recommendedMeters} м
+                              </span>
+                            )}
                           </div>
                         ) : (
                           <div className="h-28 bg-gradient-to-br from-[#F3ECE3] to-[#E7DDD0] p-3 flex items-start justify-between">
@@ -811,17 +842,29 @@ export function CatalogView({
               <button
                 type="button"
                 disabled={downloadingPdf}
-                onClick={() => handleDownloadAndViewPdf(selectedPattern)}
+                onClick={() => handleDownloadAndSaveToProject(selectedPattern, false)}
                 className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#C85A3F] text-white text-sm font-medium hover:bg-[#B24D34] disabled:opacity-60 transition"
               >
                 <Download className="w-4 h-4" />
                 {downloadingPdf
-                  ? 'Загрузка PDF…'
-                  : 'Скачать PDF и открыть в приложении'}
+                  ? 'Скачиваю и сохраняю PDF…'
+                  : selectedPattern.pdfUrl
+                    ? '⚡ Скачать PDF и сохранить в Проекты'
+                    : 'Открыть источник и сохранить в Проекты'}
               </button>
 
               <div className="grid grid-cols-2 gap-2">
                 <button
+                  type="button"
+                  disabled={downloadingPdf}
+                  onClick={() => handleDownloadAndSaveToProject(selectedPattern, true)}
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] disabled:opacity-60 transition"
+                >
+                  <Projector className="w-3.5 h-3.5" />
+                  Сразу в Проектор
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     const summary = [
                       selectedFit.gradingSummary,
@@ -832,20 +875,10 @@ export function CatalogView({
                     onAdoptPatternToProject(selectedPattern, summary, sizeLbl);
                     setSelectedPattern(null);
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
-                >
-                  <Scissors className="w-3.5 h-3.5" />
-                  Взять в проекты
-                </button>
-                <button
-                  onClick={() => {
-                    setSelectedPattern(null);
-                    onOpenProjector();
-                  }}
                   className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl border border-[#DDD5C9] text-[#1F1D1B] text-xs font-medium hover:border-[#C85A3F] transition"
                 >
-                  <Projector className="w-3.5 h-3.5" />
-                  Открыть Проектор
+                  <Scissors className="w-3.5 h-3.5" />
+                  В Проекты без PDF
                 </button>
               </div>
             </div>

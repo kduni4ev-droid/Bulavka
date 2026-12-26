@@ -7,17 +7,28 @@ import {
   Circle,
   X,
   Scissors,
+  FileText,
+  Projector,
+  Printer,
+  Upload,
 } from 'lucide-react';
 import { GLOSSARY_TERMS, PROJECT_TEMPLATES } from '../data/glossary';
+import { loadPdfFromStore, savePdfToStore } from '../services/pdfStore';
 import type { SewingProject, StashItem } from '../types';
 
 interface ProjectsViewProps {
   projects: SewingProject[];
   setProjects: React.Dispatch<React.SetStateAction<SewingProject[]>>;
   stash: StashItem[];
+  onOpenPdfInProjector: (name: string, bytes: Uint8Array, openPrint?: boolean) => void;
 }
 
-export function ProjectsView({ projects, setProjects, stash }: ProjectsViewProps) {
+export function ProjectsView({
+  projects,
+  setProjects,
+  stash,
+  onOpenPdfInProjector,
+}: ProjectsViewProps) {
   const [showNew, setShowNew] = useState(false);
   const [showGlossary, setShowGlossary] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(projects[0]?.id || null);
@@ -90,6 +101,30 @@ export function ProjectsView({ projects, setProjects, stash }: ProjectsViewProps
   const deleteProject = (projectId: string) => {
     setProjects((prev) => prev.filter((p) => p.id !== projectId));
     if (selectedId === projectId) setSelectedId(null);
+  };
+
+  const handleOpenSavedPdf = async (project: SewingProject, openPrint: boolean) => {
+    if (!project.pdfStorageId) return;
+    const saved = await loadPdfFromStore(project.pdfStorageId);
+    if (saved) {
+      onOpenPdfInProjector(saved.name, saved.bytes, openPrint);
+    }
+  };
+
+  const handleAttachPdfToProject = async (
+    projectId: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const storageId = `pdf-${Date.now()}`;
+    await savePdfToStore(storageId, file.name, buf);
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === projectId ? { ...p, pdfStorageId: storageId, pdfFileName: file.name } : p
+      )
+    );
   };
 
   return (
@@ -278,6 +313,47 @@ export function ProjectsView({ projects, setProjects, stash }: ProjectsViewProps
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
+
+              {/* Saved PDF pattern block inside Project */}
+              {activeProject.pdfStorageId ? (
+                <div className="rounded-xl bg-[#4B6B58]/10 border border-[#4B6B58]/30 p-3.5 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#2E4839]">
+                    <FileText className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      Выкройка сохранена: {activeProject.pdfFileName || 'pattern.pdf'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenSavedPdf(activeProject, false)}
+                      className="inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
+                    >
+                      <Projector className="w-3.5 h-3.5" />
+                      Открыть в Проекторе
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenSavedPdf(activeProject, true)}
+                      className="inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#4B6B58] text-white text-xs font-medium hover:bg-[#3C5848] transition"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Нарезать на A4 (1:1)
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <label className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border border-dashed border-[#C85A3F]/50 bg-[#FAF8F5] text-xs font-medium text-[#C85A3F] cursor-pointer hover:bg-rose-50/40 transition">
+                  <Upload className="w-4 h-4" />
+                  Прикрепить PDF-выкройку к проекту
+                  <input
+                    type="file"
+                    accept="application/pdf"
+                    onChange={(e) => handleAttachPdfToProject(activeProject.id, e)}
+                    className="hidden"
+                  />
+                </label>
+              )}
 
               {/* Checklist */}
               <div className="space-y-2">

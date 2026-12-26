@@ -80,8 +80,12 @@ export default function App() {
   const skipNextCloudSaveRef = useRef(false);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState<string>('0.8.0');
-  const [externalPdf, setExternalPdf] = useState<{ name: string; bytes: Uint8Array } | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('0.9.0');
+  const [externalPdf, setExternalPdf] = useState<{
+    name: string;
+    bytes: Uint8Array;
+    openPrint?: boolean;
+  } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<ReleaseInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -246,7 +250,8 @@ export default function App() {
   const handleAdoptPatternToProject = (
     pattern: ParsedPattern,
     adjustmentsSummary: string,
-    sizeLabel: string
+    sizeLabel: string,
+    pdfMeta?: { storageId: string; fileName: string }
   ) => {
     const tpl =
       pattern.category === 'knitwear'
@@ -262,6 +267,9 @@ export default function App() {
       sizeLabel,
       status: 'in_progress',
       adjustments: adjustmentsSummary,
+      pdfStorageId: pdfMeta?.storageId,
+      pdfFileName: pdfMeta?.fileName,
+      sourceUrl: pattern.sourceUrl || undefined,
       steps: tpl.steps.map((s, idx) => ({ ...s, id: `st-${Date.now()}-${idx}` })),
       createdAt: new Date().toISOString().slice(0, 10),
     };
@@ -329,9 +337,8 @@ export default function App() {
               livePatterns={livePatterns}
               setLivePatterns={setLivePatterns}
               onAdoptPatternToProject={handleAdoptPatternToProject}
-              onOpenProjector={() => setActiveTab('projector')}
-              onOpenPdfInProjector={(name, bytes) => {
-                setExternalPdf({ name, bytes });
+              onOpenPdfInProjector={(name, bytes, openPrint) => {
+                setExternalPdf({ name, bytes, openPrint });
                 setActiveTab('projector');
               }}
             />
@@ -353,7 +360,15 @@ export default function App() {
             />
           )}
           {activeTab === 'projects' && (
-            <ProjectsView projects={projects} setProjects={setProjects} stash={stash} />
+            <ProjectsView
+              projects={projects}
+              setProjects={setProjects}
+              stash={stash}
+              onOpenPdfInProjector={(name, bytes, openPrint) => {
+                setExternalPdf({ name, bytes, openPrint });
+                setActiveTab('projector');
+              }}
+            />
           )}
           {activeTab === 'settings' && (
             <SettingsView

@@ -505,7 +505,16 @@ export function CatalogView({
                   return (
                     <div
                       key={p.id}
-                      className="bg-white border border-[#EAE4DC] rounded-2xl overflow-hidden flex flex-col justify-between shadow-2xs hover:border-[#C85A3F]/50 transition"
+                      onClick={() => setSelectedPattern(p)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedPattern(p);
+                        }
+                      }}
+                      className="bg-white border border-[#EAE4DC] rounded-2xl overflow-hidden flex flex-col justify-between shadow-2xs hover:border-[#C85A3F]/60 active:scale-[0.99] transition cursor-pointer"
                     >
                       <div>
                         {p.imageUrl ? (
@@ -562,16 +571,20 @@ export function CatalogView({
 
                       <div className="px-4 pb-4 flex gap-2">
                         <button
-                          onClick={() => setSelectedPattern(p)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedPattern(p);
+                          }}
                           className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
                         >
                           <Ruler className="w-3.5 h-3.5" />
-                          Подогнать под себя
+                          Открыть и подогнать
                         </button>
                         <a
                           href={p.sourceUrl}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
                           className="p-2 rounded-xl border border-[#EAE4DC] text-[#4A453F] hover:border-[#C85A3F] hover:text-[#C85A3F] transition"
                           title="Открыть источник PDF"
                         >
@@ -635,30 +648,69 @@ export function CatalogView({
       {/* SUBTAB 3: JOURNAL & PERSONAL BLOG/VLOG */}
       {subTab === 'journal' && <JournalView measurements={measurements} />}
 
-      {/* Fit Adapter Modal */}
+      {/* Pattern Detail & Fit Adapter Modal */}
       {selectedPattern && selectedFit && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-[#EAE4DC] rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 shadow-xl space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#C85A3F]">
-                  {selectedPattern.sourceName} · {CATEGORY_LABELS[selectedPattern.category]}
+        <div
+          onClick={() => setSelectedPattern(null)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-[#EAE4DC] rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto shadow-xl"
+          >
+            {selectedPattern.imageUrl && (
+              <div className="relative h-56 sm:h-64 bg-[#F3ECE3]">
+                <img
+                  src={selectedPattern.imageUrl}
+                  alt={selectedPattern.title}
+                  className="w-full h-full object-cover object-top"
+                />
+                <button
+                  onClick={() => setSelectedPattern(null)}
+                  className="absolute top-3 right-3 p-2 rounded-full bg-black/55 text-white hover:bg-black/75 transition"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+                <span className="absolute bottom-3 left-3 px-2.5 py-1 rounded-full bg-black/65 text-white text-xs font-medium">
+                  {selectedPattern.sourceName}
                 </span>
-                <h2 className="text-lg font-bold text-[#1F1D1B] leading-snug mt-0.5">
-                  {selectedPattern.title}
-                </h2>
               </div>
-              <button
-                onClick={() => setSelectedPattern(null)}
-                className="p-1.5 rounded-lg text-[#9A9288] hover:text-[#1F1D1B] hover:bg-[#FAF8F5]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {selectedPattern.excerpt && (
-              <p className="text-xs text-[#6E675F]">{selectedPattern.excerpt}</p>
             )}
+
+            <div className="p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap gap-1.5 mb-1.5 text-[11px] font-medium">
+                    <span className="px-2 py-0.5 rounded-md bg-[#FAF8F5] border border-[#EAE4DC] text-[#4A453F]">
+                      {CATEGORY_LABELS[selectedPattern.category]}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-[#FAF8F5] border border-[#EAE4DC] text-[#4A453F]">
+                      {FABRIC_LABELS[selectedPattern.fabricGroup]}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-[#4B6B58]/10 text-[#2E4839]">
+                      {DIFFICULTY_LABELS[selectedPattern.difficulty]}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                      {selectedPattern.sizeRange}
+                    </span>
+                  </div>
+                  <h2 className="text-lg font-bold text-[#1F1D1B] leading-snug">
+                    {selectedPattern.title}
+                  </h2>
+                </div>
+                {!selectedPattern.imageUrl && (
+                  <button
+                    onClick={() => setSelectedPattern(null)}
+                    className="p-1.5 rounded-lg text-[#9A9288] hover:text-[#1F1D1B] hover:bg-[#FAF8F5]"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                )}
+              </div>
+
+              {selectedPattern.excerpt && (
+                <p className="text-xs text-[#554F48] leading-relaxed">{selectedPattern.excerpt}</p>
+              )}
 
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-2.5">
@@ -752,6 +804,7 @@ export function CatalogView({
                   Открыть Проектор
                 </button>
               </div>
+            </div>
             </div>
           </div>
         </div>

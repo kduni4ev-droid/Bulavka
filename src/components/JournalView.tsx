@@ -7,10 +7,9 @@ import {
   Star,
   ExternalLink,
   Camera,
-  ChevronDown,
-  ChevronUp,
+  Search,
+  RefreshCw,
 } from 'lucide-react';
-import { SEWING_ARTICLES } from '../data/articles';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import {
   loadCloudCommunityReviews,
@@ -26,6 +25,136 @@ interface JournalViewProps {
 interface BlogPost extends CommunityReview {
   videoUrl?: string;
   photoDataUrl?: string;
+}
+
+interface FoundArticle {
+  id: string;
+  title: string;
+  snippet: string;
+  source: string;
+  url: string;
+  imageUrl?: string;
+  lang: 'ru' | 'en';
+}
+
+const QUICK_TOPICS = [
+  'оверлок',
+  'потайная молния',
+  'декатировка',
+  'вытачка',
+  'трикотаж',
+  'косая бейка',
+  'воротник',
+  'french seam',
+  'zipper',
+  'hemming',
+];
+
+function stripHtml(str = ''): string {
+  return str
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#8211;|&ndash;/g, '–')
+    .replace(/&#8212;|&mdash;/g, '—')
+    .replace(/&#8217;|&#039;/g, "'")
+    .replace(/&#\d+;/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function searchOpenSewingArticles(queryText: string): Promise<FoundArticle[]> {
+  const q = queryText.trim();
+  if (!q) return [];
+  const results: FoundArticle[] = [];
+
+  const isCyrillic = /[а-яё]/i.test(q);
+
+  const tasks: Promise<void>[] = [];
+
+  // 1. Russian Wikipedia open API (CORS-friendly with origin=*)
+  tasks.push(
+    (async () => {
+      try {
+        const wikiQuery = isCyrillic ? `${q} шитьё OR ткань OR швейный` : `${q} sewing`;
+        const wikiLang = isCyrillic ? 'ru' : 'en';
+        const url = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+          wikiQuery
+        )}&srlimit=6&format=json&origin=*`;
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          query?: { search?: Array<{ pageid: number; title: string; snippet: string }> };
+        };
+        for (const item of data.query?.search || []) {
+          results.push({
+            id: `wiki-${wikiLang}-${item.pageid}`,
+            title: item.title,
+            snippet: stripHtml(item.snippet),
+            source: wikiLang === 'ru' ? 'Википедия (RU)' : 'Wikipedia (EN)',
+            url: `https://${wikiLang}.wikipedia.org/?curid=${item.pageid}`,
+            lang: wikiLang,
+          });
+        }
+      } catch {
+        // ignore source error
+      }
+    })()
+  );
+
+  // 2. Open sewing blogs via WordPress REST API
+  const wpBlogs = [
+    { name: 'So Sew Easy', base: 'https://so-sew-easy.com/wp-json/wp/v2/posts' },
+    { name: 'Melly Sews', base: 'https://mellysews.com/wp-json/wp/v2/posts' },
+    { name: 'SewCanShe', base: 'https://sewcanshe.com/wp-json/wp/v2/posts' },
+  ];
+
+  for (const blog of wpBlogs) {
+    tasks.push(
+      (async () => {
+        try {
+          const url = `${blog.base}?search=${encodeURIComponent(q)}&per_page=4&_embed=wp:featuredmedia`;
+          const res = await fetch(url);
+          if (!res.ok) return;
+          const posts = (await res.json()) as Array<{
+            id: number;
+            link: string;
+            title?: { rendered?: string };
+            excerpt?: { rendered?: string };
+            _embedded?: {
+              'wp:featuredmedia'?: Array<{
+                source_url?: string;
+                media_details?: { sizes?: { medium?: { source_url?: string } } };
+              }>;
+            };
+          }>;
+          for (const p of posts) {
+            const title = stripHtml(p.title?.rendered || '');
+            if (!title) continue;
+            const imageUrl =
+              p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
+              p._embedded?.['wp:featuredmedia']?.[0]?.source_url ||
+              undefined;
+            results.push({
+              id: `${blog.name}-${p.id}`,
+              title,
+              snippet: stripHtml(p.excerpt?.rendered || '').slice(0, 170),
+              source: blog.name,
+              url: p.link,
+              imageUrl,
+              lang: 'en',
+            });
+          }
+        } catch {
+          // ignore source error
+        }
+      })()
+    );
+  }
+
+  await Promise.all(tasks);
+  return results;
 }
 
 function compressPhoto(file: File): Promise<string> {
@@ -54,7 +183,12 @@ function compressPhoto(file: File): Promise<string> {
 
 export function JournalView({ measurements }: JournalViewProps) {
   const [tab, setTab] = useState<'articles' | 'blog'>('articles');
-  const [openArticleId, setOpenArticleId] = useState<string | null>(SEWING_ARTICLES[0].id);
+
+  // Live article search state (NO hardcoded articles!)
+  const [query, setQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [articles, setArticles] = useState<FoundArticle[]>([]);
+  const [hasSearched, setHasSearched] = useState(false);
 
   // Blog / Vlog posts (local + Firestore cloud)
   const [cloudPosts, setCloudPosts] = useLocalStorage<BlogPost[]>('bulavka_cloud_blog_v1', []);
@@ -78,6 +212,20 @@ export function JournalView({ measurements }: JournalViewProps) {
       if (merged.length > 0) setCloudPosts(merged);
     });
   }, [setCloudPosts]);
+
+  const runArticleSearch = async (term: string) => {
+    const clean = term.trim();
+    if (!clean) return;
+    setQuery(clean);
+    setSearching(true);
+    setHasSearched(true);
+    try {
+      const found = await searchOpenSewingArticles(clean);
+      setArticles(found);
+    } finally {
+      setSearching(false);
+    }
+  };
 
   const allPosts = (() => {
     const map = new Map<string, BlogPost>();
@@ -143,7 +291,7 @@ export function JournalView({ measurements }: JournalViewProps) {
             }`}
           >
             <BookOpen className="w-4 h-4" />
-            Статьи ({SEWING_ARTICLES.length})
+            Поиск статей
           </button>
           <button
             onClick={() => setTab('blog')}
@@ -167,51 +315,96 @@ export function JournalView({ measurements }: JournalViewProps) {
         )}
       </div>
 
-      {/* ARTICLES */}
+      {/* LIVE ARTICLE SEARCH FROM OPEN SOURCES */}
       {tab === 'articles' && (
-        <div className="space-y-3">
-          {SEWING_ARTICLES.map((art) => {
-            const isOpen = openArticleId === art.id;
-            return (
-              <div
-                key={art.id}
-                className="bg-white border border-[#EAE4DC] rounded-2xl overflow-hidden"
-              >
-                <button
-                  onClick={() => setOpenArticleId(isOpen ? null : art.id)}
-                  className="w-full text-left p-4 flex items-start justify-between gap-3 hover:bg-[#FAF8F5]/60"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-[11px] text-[#C85A3F] font-semibold mb-1">
-                      <span>{art.category}</span>
-                      <span className="text-[#9A9288]">· {art.readTime}</span>
-                    </div>
-                    <h3 className="font-bold text-sm sm:text-base text-[#1F1D1B]">{art.title}</h3>
-                    <p className="text-xs text-[#6E675F] mt-1">{art.summary}</p>
-                  </div>
-                  {isOpen ? (
-                    <ChevronUp className="w-5 h-5 text-[#6E675F] shrink-0 mt-1" />
-                  ) : (
-                    <ChevronDown className="w-5 h-5 text-[#6E675F] shrink-0 mt-1" />
-                  )}
-                </button>
-                {isOpen && (
-                  <div className="px-4 pb-4 pt-2 border-t border-[#F0EAE2] space-y-3">
-                    {art.sections.map((sec, i) => (
-                      <div key={i} className="space-y-1">
-                        <h4 className="text-xs font-bold uppercase tracking-wider text-[#4B6B58]">
-                          {sec.heading}
-                        </h4>
-                        <p className="text-sm text-[#3F3A35] whitespace-pre-line leading-relaxed">
-                          {sec.text}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
+        <div className="space-y-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              runArticleSearch(query);
+            }}
+            className="bg-white border border-[#EAE4DC] rounded-2xl p-4 space-y-3"
+          >
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-[#8B8379] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Что ищем? (напр.: оверлок, вытачка, молния, zipper…)"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#FAF8F5] border border-[#DDD5C9] text-sm focus:outline-none focus:border-[#C85A3F]"
+                />
               </div>
-            );
-          })}
+              <button
+                type="submit"
+                disabled={searching || !query.trim()}
+                className="px-4 py-2.5 rounded-xl bg-[#C85A3F] text-white text-sm font-medium hover:bg-[#B24D34] disabled:opacity-60 transition shrink-0 inline-flex items-center gap-1.5"
+              >
+                {searching && <RefreshCw className="w-4 h-4 animate-spin" />}
+                Найти
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_TOPICS.map((topic) => (
+                <button
+                  key={topic}
+                  type="button"
+                  onClick={() => runArticleSearch(topic)}
+                  className="text-xs px-2.5 py-1 rounded-full bg-[#FAF8F5] border border-[#EAE4DC] text-[#4A453F] hover:border-[#C85A3F] hover:text-[#C85A3F] transition"
+                >
+                  {topic}
+                </button>
+              ))}
+            </div>
+          </form>
+
+          {!hasSearched && (
+            <div className="bg-white border border-dashed border-[#DDD5C9] rounded-2xl p-8 text-center text-sm text-[#6E675F]">
+              Введите тему или нажмите на любой тег выше — приложение найдёт актуальные статьи и мастер-классы из открытых источников (Википедия, So Sew Easy, Melly Sews, SewCanShe).
+            </div>
+          )}
+
+          {hasSearched && !searching && articles.length === 0 && (
+            <div className="bg-white border border-dashed border-[#DDD5C9] rounded-2xl p-8 text-center text-sm text-[#6E675F]">
+              По запросу «{query}» ничего не найдено. Попробуйте более короткое слово или запрос на английском.
+            </div>
+          )}
+
+          {articles.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {articles.map((art) => (
+                <a
+                  key={art.id}
+                  href={art.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="bg-white border border-[#EAE4DC] rounded-2xl overflow-hidden hover:border-[#C85A3F] transition flex flex-col justify-between"
+                >
+                  <div>
+                    {art.imageUrl && (
+                      <img
+                        src={art.imageUrl}
+                        alt={art.title}
+                        loading="lazy"
+                        className="w-full h-36 object-cover border-b border-[#F0EAE2]"
+                      />
+                    )}
+                    <div className="p-4 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-[#C85A3F]">{art.source}</span>
+                        <ExternalLink className="w-3.5 h-3.5 text-[#9A9288]" />
+                      </div>
+                      <h3 className="font-bold text-sm text-[#1F1D1B] leading-snug">{art.title}</h3>
+                      {art.snippet && (
+                        <p className="text-xs text-[#6E675F] line-clamp-3">{art.snippet}</p>
+                      )}
+                    </div>
+                  </div>
+                </a>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

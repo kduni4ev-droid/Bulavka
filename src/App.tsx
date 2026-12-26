@@ -5,18 +5,16 @@ import {
   Projector,
   Layers,
   ClipboardCheck,
-  RefreshCw,
   Compass,
-  UserCircle2,
-  Cloud,
+  Settings,
 } from 'lucide-react';
 import { CatalogView } from './components/CatalogView';
 import { MachinesView } from './components/MachinesView';
 import { ProjectorView } from './components/ProjectorView';
 import { StashView } from './components/StashView';
 import { ProjectsView } from './components/ProjectsView';
+import { SettingsView } from './components/SettingsView';
 import { UpdateModal } from './components/UpdateModal';
-import { AuthModal } from './components/AuthModal';
 import { useLocalStorage } from './hooks/useLocalStorage';
 import { PROJECT_TEMPLATES } from './data/glossary';
 import {
@@ -39,9 +37,8 @@ import type {
   ParsedPattern,
 } from './types';
 
-type MainTab = 'catalog' | 'machines' | 'projector' | 'stash' | 'projects';
+type MainTab = 'catalog' | 'machines' | 'projector' | 'stash' | 'projects' | 'settings';
 
-// Clean empty defaults — no hardcoded demo data
 const EMPTY_MEASUREMENTS: UserMeasurements = {
   heightCm: 168,
   bustCm: 88,
@@ -51,16 +48,16 @@ const EMPTY_MEASUREMENTS: UserMeasurements = {
 
 const NAV_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Sliders }[] = [
   { id: 'catalog', label: 'Каталог выкроек', shortLabel: 'Выкройки', icon: Compass },
-  { id: 'machines', label: 'Машинки и Настройки', shortLabel: 'Машинки', icon: Sliders },
+  { id: 'machines', label: 'Машинки и Ткани', shortLabel: 'Машинки', icon: Sliders },
   { id: 'projector', label: 'Проектор PDF', shortLabel: 'Проектор', icon: Projector },
   { id: 'stash', label: 'Склад тканей', shortLabel: 'Склад', icon: Layers },
   { id: 'projects', label: 'Навигатор пошива', shortLabel: 'Проекты', icon: ClipboardCheck },
+  { id: 'settings', label: 'Настройки и Вход', shortLabel: 'Настройки', icon: Settings },
 ];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('catalog');
 
-  // Use v2 keys so old demo data is wiped cleanly on upgrade
   const [measurements, setMeasurements] = useLocalStorage<UserMeasurements>(
     'bulavka_measurements_v2',
     EMPTY_MEASUREMENTS
@@ -79,18 +76,16 @@ export default function App() {
 
   // Firebase Auth + Cloud Sync state
   const [user, setUser] = useState<User | null>(null);
-  const [showAuthModal, setShowAuthModal] = useState(false);
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const skipNextCloudSaveRef = useRef(false);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState<string>('0.6.0');
+  const [appVersion, setAppVersion] = useState<string>('0.7.0');
   const [updateInfo, setUpdateInfo] = useState<ReleaseInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateToast, setUpdateToast] = useState<string>('');
 
-  // Load cloud state when user logs in
   const pullFromCloud = useCallback(
     async (uid: string) => {
       setSyncStatus('syncing');
@@ -124,7 +119,6 @@ export default function App() {
     return unsub;
   }, [pullFromCloud]);
 
-  // Debounced auto-save to Firestore when signed in
   useEffect(() => {
     if (!user) return;
     if (skipNextCloudSaveRef.current) {
@@ -299,105 +293,34 @@ export default function App() {
                 <button
                   key={item.id}
                   onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                  className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
                     active
                       ? 'bg-[#C85A3F]/10 text-[#C85A3F]'
                       : 'text-[#554F48] hover:bg-[#FAF8F5] hover:text-[#1F1D1B]'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  {item.label}
+                  <span className="flex items-center gap-3">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    {item.label}
+                  </span>
+                  {item.id === 'settings' && updateInfo?.hasUpdate && (
+                    <span className="w-2 h-2 rounded-full bg-[#C85A3F]" />
+                  )}
                 </button>
               );
             })}
           </nav>
         </div>
 
-        <div className="space-y-2.5">
-          {/* Account button */}
-          <button
-            onClick={() => setShowAuthModal(true)}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] hover:border-[#4B6B58] text-xs font-medium transition"
-          >
-            <span className="flex items-center gap-2 truncate">
-              {user ? (
-                <Cloud className="w-4 h-4 text-[#4B6B58] shrink-0" />
-              ) : (
-                <UserCircle2 className="w-4 h-4 text-[#6E675F] shrink-0" />
-              )}
-              <span className="truncate">{user ? user.email : 'Войти / Бэкап'}</span>
-            </span>
-          </button>
-
-          {/* Version & Updater */}
-          <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-3 text-xs text-[#6E675F] space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-[#1F1D1B]">Версия v{appVersion}</span>
-              {updateInfo?.hasUpdate && (
-                <span className="px-1.5 py-0.5 rounded-full bg-[#C85A3F] text-white text-[10px] font-semibold">
-                  v{updateInfo.latestVersion}
-                </span>
-              )}
-            </div>
-            <button
-              onClick={handleManualUpdateCheck}
-              disabled={checkingUpdate}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-white border border-[#DDD5C9] text-[#1F1D1B] font-medium hover:border-[#C85A3F] disabled:opacity-60 transition"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-              {checkingUpdate ? 'Проверяю…' : 'Проверить обновления'}
-            </button>
-            {updateToast && <div className="text-[11px] text-[#4B6B58] font-medium">{updateToast}</div>}
-          </div>
+        <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-3 text-xs text-[#6E675F]">
+          <div className="font-semibold text-[#1F1D1B]">Булавка v{appVersion}</div>
+          <div className="mt-0.5 truncate">{user ? `Облако: ${user.email}` : 'Локальный режим'}</div>
         </div>
       </aside>
 
-      {/* Mobile Top Bar */}
-      <header className="md:hidden sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#EAE4DC] px-4 py-3 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <img
-            src="./icon-192.png"
-            alt="Булавка"
-            className="w-8 h-8 rounded-lg shadow-2xs object-cover"
-          />
-          <span className="font-bold text-base tracking-tight">Булавка</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() => setShowAuthModal(true)}
-            className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full border transition ${
-              user
-                ? 'bg-[#4B6B58]/10 border-[#4B6B58]/30 text-[#2E4839]'
-                : 'bg-[#FAF8F5] border-[#EAE4DC] text-[#4A453F]'
-            }`}
-          >
-            {user ? <Cloud className="w-3.5 h-3.5" /> : <UserCircle2 className="w-3.5 h-3.5" />}
-            {user ? 'Облако' : 'Войти'}
-          </button>
-          <button
-            onClick={handleManualUpdateCheck}
-            disabled={checkingUpdate}
-            className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full border transition ${
-              updateInfo?.hasUpdate
-                ? 'bg-[#C85A3F] text-white border-[#C85A3F]'
-                : 'bg-[#FAF8F5] border-[#EAE4DC] text-[#6E675F]'
-            }`}
-          >
-            <RefreshCw className={`w-3 h-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
-            {updateInfo?.hasUpdate ? `v${updateInfo.latestVersion}` : `v${appVersion}`}
-          </button>
-        </div>
-      </header>
-
-      {updateToast && (
-        <div className="md:hidden fixed top-16 inset-x-4 z-40 rounded-xl bg-[#1F1D1B] text-white text-xs text-center py-2 px-3 shadow-lg">
-          {updateToast}
-        </div>
-      )}
-
-      {/* Main Content */}
+      {/* Main Content (no top mobile header bar — full screen space!) */}
       <main className="flex-1 min-w-0 w-full overflow-x-hidden md:pl-64 pb-24 md:pb-8">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-7">
           {activeTab === 'catalog' && (
             <CatalogView
               measurements={measurements}
@@ -427,12 +350,28 @@ export default function App() {
           {activeTab === 'projects' && (
             <ProjectsView projects={projects} setProjects={setProjects} stash={stash} />
           )}
+          {activeTab === 'settings' && (
+            <SettingsView
+              user={user}
+              syncStatus={syncStatus}
+              onForceSync={handleForceSync}
+              onExportBackup={handleExportBackup}
+              onImportBackup={handleImportBackup}
+              measurements={measurements}
+              setMeasurements={setMeasurements}
+              appVersion={appVersion}
+              updateInfo={updateInfo}
+              checkingUpdate={checkingUpdate}
+              updateToast={updateToast}
+              onCheckUpdates={handleManualUpdateCheck}
+            />
+          )}
         </div>
       </main>
 
-      {/* Mobile Bottom Navigation */}
+      {/* Mobile Bottom Navigation (6 tabs including Settings) */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#EAE4DC] safe-bottom">
-        <div className="grid grid-cols-5">
+        <div className="grid grid-cols-6">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -440,31 +379,24 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-medium transition ${
+                className={`relative flex flex-col items-center justify-center py-2.5 gap-0.5 text-[10px] font-medium transition ${
                   active ? 'text-[#C85A3F]' : 'text-[#7B746B]'
                 }`}
               >
                 <Icon className="w-5 h-5" />
-                <span>{item.shortLabel}</span>
+                <span className="truncate max-w-full px-0.5">{item.shortLabel}</span>
+                {item.id === 'settings' && updateInfo?.hasUpdate && (
+                  <span className="absolute top-1.5 right-2.5 w-2 h-2 rounded-full bg-[#C85A3F]" />
+                )}
               </button>
             );
           })}
         </div>
       </nav>
 
-      {/* Modals */}
+      {/* Update Modal */}
       {showUpdateModal && (
         <UpdateModal release={updateInfo} onClose={() => setShowUpdateModal(false)} />
-      )}
-      {showAuthModal && (
-        <AuthModal
-          user={user}
-          syncStatus={syncStatus}
-          onClose={() => setShowAuthModal(false)}
-          onForceSync={handleForceSync}
-          onExportBackup={handleExportBackup}
-          onImportBackup={handleImportBackup}
-        />
       )}
     </div>
   );

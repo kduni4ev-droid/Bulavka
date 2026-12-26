@@ -1,7 +1,7 @@
 {
   "name": "bulavka",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -17,6 +17,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "firebase": "^13.5.1",
     "lucide-react": "^1.96.0",
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

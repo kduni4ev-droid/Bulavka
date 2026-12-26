@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   Search,
   Ruler,
@@ -13,6 +14,7 @@ import {
   BookOpen,
   Globe,
   Compass,
+  Download,
 } from 'lucide-react';
 import bundledData from '../data/parsedPatterns.json';
 import { BasePatternBuilder } from './BasePatternBuilder';
@@ -22,6 +24,7 @@ import {
   fetchGitHubPatterns,
   fetchLiveOpenPatterns,
 } from '../services/patternCatalog';
+import { AppUpdater } from '../services/updater';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import type {
   FabricGroup,
@@ -39,6 +42,7 @@ interface CatalogViewProps {
   setLivePatterns: React.Dispatch<React.SetStateAction<ParsedPattern[]>>;
   onAdoptPatternToProject: (pattern: ParsedPattern, adjustmentsSummary: string, sizeLabel: string) => void;
   onOpenProjector: () => void;
+  onOpenPdfInProjector: (name: string, bytes: Uint8Array) => void;
 }
 
 const CATEGORY_LABELS: Record<PatternCategory | 'all', string> = {
@@ -103,6 +107,7 @@ export function CatalogView({
   setLivePatterns,
   onAdoptPatternToProject,
   onOpenProjector,
+  onOpenPdfInProjector,
 }: CatalogViewProps) {
   const [filters, setFilters] = useLocalStorage<CatalogFilters>(
     'bulavka_catalog_filters_v2',
@@ -125,6 +130,37 @@ export function CatalogView({
   const [refreshing, setRefreshing] = useState(false);
   const [parsingLive, setParsingLive] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState('');
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState('');
+
+  const handleDownloadAndViewPdf = async (pattern: ParsedPattern) => {
+    setPdfError('');
+    const targetUrl = pattern.pdfUrl || pattern.sourceUrl;
+
+    if (!Capacitor.isNativePlatform()) {
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
+    try {
+      setDownloadingPdf(true);
+      const res = await AppUpdater.openAndDownloadPdf({ url: targetUrl });
+      const binStr = atob(res.base64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      setSelectedPattern(null);
+      onOpenPdfInProjector(res.fileName || `${pattern.title}.pdf`, bytes);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось загрузить PDF';
+      if (!msg.includes('отменено')) {
+        setPdfError(msg);
+      }
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
   const allPatterns = useMemo(() => {
     const map = new Map<string, ParsedPattern>();
@@ -766,15 +802,23 @@ export function CatalogView({
             </div>
 
             <div className="space-y-2 pt-1">
-              <a
-                href={selectedPattern.sourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#C85A3F] text-white text-sm font-medium hover:bg-[#B24D34] transition"
+              {pdfError && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800">
+                  {pdfError}
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={downloadingPdf}
+                onClick={() => handleDownloadAndViewPdf(selectedPattern)}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#C85A3F] text-white text-sm font-medium hover:bg-[#B24D34] disabled:opacity-60 transition"
               >
-                <ExternalLink className="w-4 h-4" />
-                Скачать PDF с источника ({selectedPattern.sourceName})
-              </a>
+                <Download className="w-4 h-4" />
+                {downloadingPdf
+                  ? 'Загрузка PDF…'
+                  : 'Скачать PDF и открыть в приложении'}
+              </button>
 
               <div className="grid grid-cols-2 gap-2">
                 <button

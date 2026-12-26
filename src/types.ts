@@ -128,6 +128,7 @@ export interface ParsedPattern {
   excerpt: string;
   sourceName: string;
   sourceUrl: string;
+  pdfUrl?: string;
   imageUrl: string;
   language: 'ru' | 'en';
   sizeRange: string;

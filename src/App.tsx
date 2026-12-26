@@ -80,7 +80,8 @@ export default function App() {
   const skipNextCloudSaveRef = useRef(false);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState<string>('0.7.0');
+  const [appVersion, setAppVersion] = useState<string>('0.8.0');
+  const [externalPdf, setExternalPdf] = useState<{ name: string; bytes: Uint8Array } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<ReleaseInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -329,6 +330,10 @@ export default function App() {
               setLivePatterns={setLivePatterns}
               onAdoptPatternToProject={handleAdoptPatternToProject}
               onOpenProjector={() => setActiveTab('projector')}
+              onOpenPdfInProjector={(name, bytes) => {
+                setExternalPdf({ name, bytes });
+                setActiveTab('projector');
+              }}
             />
           )}
           {activeTab === 'machines' && (
@@ -339,7 +344,7 @@ export default function App() {
               setCustomMachines={setCustomMachines}
             />
           )}
-          {activeTab === 'projector' && <ProjectorView />}
+          {activeTab === 'projector' && <ProjectorView externalPdf={externalPdf} />}
           {activeTab === 'stash' && (
             <StashView
               stash={stash}

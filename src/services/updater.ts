@@ -3,7 +3,7 @@ import type { PluginListenerHandle } from '@capacitor/core';
 
 export const GITHUB_OWNER = 'kduni4ev-droid';
 export const GITHUB_REPO = 'Bulavka';
-export const WEB_APP_VERSION = '0.7.0';
+export const WEB_APP_VERSION = '0.8.0';
 
 const RAW_BASE = `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/main/releases`;
 
@@ -12,6 +12,13 @@ interface AppUpdaterPluginInterface {
   loginWithYandex(options: {
     clientId: string;
   }): Promise<{ id: string; email: string; displayName: string }>;
+  openAndDownloadPdf(options: {
+    url: string;
+  }): Promise<{ base64: string; fileName: string }>;
+  saveAndOpenPdf(options: {
+    base64: string;
+    fileName?: string;
+  }): Promise<{ status: string }>;
   downloadAndInstall(options: {
     url: string;
     fileName?: string;

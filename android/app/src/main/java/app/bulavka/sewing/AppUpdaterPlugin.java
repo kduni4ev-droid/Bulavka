@@ -8,12 +8,17 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.util.Base64;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.webkit.CookieManager;
+import android.webkit.URLUtil;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.core.content.FileProvider;
 
@@ -42,6 +47,185 @@ public class AppUpdaterPlugin extends Plugin {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private static final String DEFAULT_APK_NAME = "Bulavka-update.apk";
+
+    @PluginMethod
+    public void openAndDownloadPdf(PluginCall call) {
+        String urlStr = call.getString("url");
+        if (urlStr == null || urlStr.trim().isEmpty()) {
+            call.reject("Не указана ссылка на выкройку");
+            return;
+        }
+
+        // If URL directly points to a PDF, download natively without WebView
+        if (urlStr.toLowerCase().contains(".pdf")) {
+            executor.execute(() -> downloadPdfToBase64(urlStr, null, null, call));
+            return;
+        }
+
+        // Otherwise open an in-app browser that intercepts ANY PDF download automatically
+        AtomicBoolean handled = new AtomicBoolean(false);
+        getActivity().runOnUiThread(() -> {
+            Dialog dialog = new Dialog(getActivity(), android.R.style.Theme_Material_Light_NoActionBar);
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+            LinearLayout root = new LinearLayout(getActivity());
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setLayoutParams(new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+
+            TextView banner = new TextView(getActivity());
+            banner.setText("Нажмите «Скачать PDF» на странице — Булавка сама откроет выкройку");
+            banner.setTextColor(0xFFFFFFFF);
+            banner.setBackgroundColor(0xFFC85A3F);
+            banner.setPadding(32, 24, 32, 24);
+            banner.setTextSize(13f);
+            root.addView(banner);
+
+            WebView webView = new WebView(getActivity());
+            webView.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+            ));
+            WebSettings settings = webView.getSettings();
+            settings.setJavaScriptEnabled(true);
+            settings.setDomStorageEnabled(true);
+
+            webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    String nextUrl = request.getUrl().toString();
+                    if (nextUrl.toLowerCase().contains(".pdf")) {
+                        if (handled.compareAndSet(false, true)) {
+                            String cookies = CookieManager.getInstance().getCookie(nextUrl);
+                            dialog.dismiss();
+                            executor.execute(() -> downloadPdfToBase64(nextUrl, cookies, null, call));
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+            });
+
+            webView.setDownloadListener((dlUrl, userAgent, contentDisposition, mimetype, contentLength) -> {
+                if (!handled.compareAndSet(false, true)) return;
+                String cookies = CookieManager.getInstance().getCookie(dlUrl);
+                String guessed = URLUtil.guessFileName(dlUrl, contentDisposition, mimetype);
+                dialog.dismiss();
+                executor.execute(() -> downloadPdfToBase64(dlUrl, cookies, guessed, call));
+            });
+
+            dialog.setOnCancelListener(d -> {
+                if (handled.compareAndSet(false, true)) {
+                    call.reject("Скачивание отменено");
+                }
+            });
+
+            root.addView(webView);
+            dialog.setContentView(root);
+            dialog.show();
+            webView.loadUrl(urlStr);
+        });
+    }
+
+    private void downloadPdfToBase64(String urlStr, String cookies, String suggestedName, PluginCall call) {
+        HttpURLConnection conn = null;
+        try {
+            URL currentUrl = new URL(urlStr);
+            int redirects = 0;
+            while (redirects < 6) {
+                conn = (HttpURLConnection) currentUrl.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36");
+                if (cookies != null && !cookies.isEmpty()) {
+                    conn.setRequestProperty("Cookie", cookies);
+                }
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_MOVED_PERM
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == 307
+                        || code == 308) {
+                    String location = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (location == null) throw new Exception("Пустой редирект");
+                    currentUrl = new URL(currentUrl, location);
+                    redirects++;
+                } else {
+                    break;
+                }
+            }
+
+            if (conn == null || conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                int st = conn != null ? conn.getResponseCode() : -1;
+                call.reject("Не удалось скачать файл (HTTP " + st + ")");
+                return;
+            }
+
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            try (InputStream in = new BufferedInputStream(conn.getInputStream())) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    baos.write(buf, 0, n);
+                }
+            }
+            byte[] bytes = baos.toByteArray();
+            if (bytes.length < 4 || bytes[0] != '%' || bytes[1] != 'P' || bytes[2] != 'D' || bytes[3] != 'F') {
+                call.reject("Скачанный файл не является PDF (возможно, это ZIP-архив или страница сайта)");
+                return;
+            }
+
+            String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+            JSObject ret = new JSObject();
+            ret.put("base64", b64);
+            ret.put("fileName", suggestedName != null && suggestedName.endsWith(".pdf") ? suggestedName : "pattern.pdf");
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Ошибка загрузки PDF: " + e.getMessage(), e);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    @PluginMethod
+    public void saveAndOpenPdf(PluginCall call) {
+        String base64 = call.getString("base64");
+        String fileName = call.getString("fileName", "Bulavka-A4-print.pdf");
+        if (base64 == null || base64.isEmpty()) {
+            call.reject("Пустой PDF");
+            return;
+        }
+        try {
+            byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+            File outFile = new File(getContext().getCacheDir(), fileName);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            Uri pdfUri = FileProvider.getUriForFile(
+                    getContext(),
+                    getContext().getPackageName() + ".fileprovider",
+                    outFile
+            );
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(pdfUri, "application/pdf");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent chooser = Intent.createChooser(intent, "Открыть или распечатать PDF A4");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(chooser);
+
+            JSObject ret = new JSObject();
+            ret.put("status", "opened");
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Не удалось открыть PDF: " + e.getMessage(), e);
+        }
+    }
 
     @PluginMethod
     public void loginWithYandex(PluginCall call) {

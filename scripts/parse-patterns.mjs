@@ -84,7 +84,7 @@ function classifyPattern(title, text, defaultAudience = 'women') {
 const PATTERN_FILTER_RE =
   /pattern|выкройк|dress|skirt|blouse|shirt|top|pants|shorts|jacket|coat|hoodie|sweatshirt|tee|t-shirt|tunic|romper|jumpsuit|legging|cardigan|bag|tote|pouch|apron|hat|beanie|quilt|wallet|backpack|pajama|vest|kimono/i;
 const EXCLUDE_RE =
-  /roundup|gift guide|review|giveaway|sale|coupon|how to thread|sewing machine|iron|scissors|needle|podcast|sewjo|tips:|organization/i;
+  /^как\s|купить|распечатать|плоттер|вопрос-ответ|оплата|доставка|бонусн|спецпредложен|осноровка|roundup|gift guide|review|giveaway|sale|coupon|how to|guide|tutorial|sewing machine|iron|scissors|needle|podcast|sewjo|tips:|organization|print.*pattern|best\s+\d+|list of|ideas for|hacks/i;
 
 async function fetchWpSource({
   name,
@@ -118,6 +118,8 @@ async function fetchWpSource({
         if (strictTitleFilter && !PATTERN_FILTER_RE.test(title)) continue;
 
         const excerpt = decodeHtml(p.excerpt?.rendered || '').slice(0, 150);
+        const contentHtml = p.content?.rendered || '';
+        const pdfMatch = contentHtml.match(/https?:\/\/[^"'\s<>]+\.pdf/i);
         const imageUrl =
           p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
           p._embedded?.['wp:featuredmedia']?.[0]?.source_url ||
@@ -130,6 +132,7 @@ async function fetchWpSource({
           excerpt,
           sourceName: name,
           sourceUrl: p.link,
+          pdfUrl: pdfMatch ? pdfMatch[0] : undefined,
           imageUrl,
           language: 'en',
           sizeRange,
@@ -148,31 +151,32 @@ async function fetchWpSource({
   return collected;
 }
 
-async function parseShkatulka(maxPages = 10) {
+async function parseShkatulka() {
   const baseUrl = 'https://materials.tell4all.ru';
+  const urls = [
+    `${baseUrl}/category/vykrojki/besplatnye-vykrojki/`,
+    `${baseUrl}/pattern/`,
+    `${baseUrl}/pattern/?PAGEN_1=2`,
+    `${baseUrl}/pattern/?PAGEN_1=3`,
+  ];
   const items = [];
   const seen = new Set();
 
-  for (let page = 1; page <= maxPages; page++) {
-    const url =
-      page === 1
-        ? `${baseUrl}/category/vykrojki/besplatnye-vykrojki/`
-        : `${baseUrl}/category/vykrojki/besplatnye-vykrojki/page/${page}/`;
+  for (const url of urls) {
     try {
       const res = await fetch(url, {
         headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
       });
-      if (!res.ok) break;
+      if (!res.ok) continue;
       const html = await res.text();
 
+      // Strictly match ONLY real pattern pages: /pattern/vykroyka-.../
       const linkRegex =
-        /<a[^>]+href="(?:https?:\/\/materials\.tell4all\.ru)?(\/[^"#?]*vykro[^"#?]*\/)"[^>]*>([\s\S]*?)<\/a>/gi;
+        /<a[^>]+href="(?:https?:\/\/materials\.tell4all\.ru)?(\/pattern\/vykroyka-[^"#?]+\/)"[^>]*>([\s\S]*?)<\/a>/gi;
       let match;
-      let addedOnPage = 0;
 
       while ((match = linkRegex.exec(html)) !== null) {
         const relPath = match[1];
-        if (relPath.startsWith('/category/') || relPath.startsWith('/tag/')) continue;
         const sourceUrl = `${baseUrl}${relPath}`;
         const inner = match[2];
         const textTitle = decodeHtml(inner);
@@ -197,20 +201,19 @@ async function parseShkatulka(maxPages = 10) {
         const windowHtml = html.slice(Math.max(0, match.index - 400), match.index + 500);
         const nearImg =
           imgInLink ||
-          windowHtml.match(/<img[^>]+(?:data-src|src)="([^"]+\/uploads\/[^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i);
+          windowHtml.match(/<img[^>]+(?:data-src|src)="([^"]+\/upload\/[^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i);
         const rawImg = nearImg ? nearImg[1] : '';
         const imageUrl = rawImg ? (rawImg.startsWith('http') ? rawImg : `${baseUrl}${rawImg}`) : '';
 
         const title = textTitle.length >= 6 && textTitle.length <= 120 ? textTitle : '';
-        if (!title || !/[а-яё]/i.test(title)) continue;
+        if (!title || !/[а-яё]/i.test(title) || EXCLUDE_RE.test(title)) continue;
 
         seen.add(sourceUrl);
-        addedOnPage++;
         const meta = classifyPattern(title, windowHtml.slice(0, 300), 'women');
         items.push({
           id: `shkatulka-${items.length + 1}`,
           title,
-          excerpt: 'Бесплатная выкройка в PDF из открытого каталога «Шкатулка».',
+          excerpt: 'Выкройка в PDF из каталога «Шкатулка» (с припусками и подробной инструкцией).',
           sourceName: 'Шкатулка (RU)',
           sourceUrl,
           imageUrl,
@@ -220,10 +223,8 @@ async function parseShkatulka(maxPages = 10) {
           ...meta,
         });
       }
-
-      if (addedOnPage === 0) break;
     } catch {
-      break;
+      continue;
     }
   }
   return items;
@@ -231,7 +232,7 @@ async function parseShkatulka(maxPages = 10) {
 
 async function main() {
   const jobs = [
-    ['Шкатулка (RU)', () => parseShkatulka(10)],
+    ['Шкатулка (RU)', () => parseShkatulka()],
     [
       "Tiana's Closet",
       () =>

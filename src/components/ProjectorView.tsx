@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
+import { Capacitor } from '@capacitor/core';
 import {
   Upload,
   Maximize2,
@@ -14,7 +15,11 @@ import {
   ChevronRight,
   Crosshair,
   FileText,
+  Printer,
+  RefreshCw,
 } from 'lucide-react';
+import { computeA4TilingPlan, generateA4TiledPdf, type TilingPlan } from '../services/pdfTiler';
+import { AppUpdater } from '../services/updater';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
@@ -23,7 +28,11 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 
 const MAX_CANVAS_PX = 3200;
 
-export function ProjectorView() {
+interface ProjectorViewProps {
+  externalPdf?: { name: string; bytes: Uint8Array } | null;
+}
+
+export function ProjectorView({ externalPdf }: ProjectorViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -35,6 +44,15 @@ export function ProjectorView() {
   const [numPages, setNumPages] = useState<number>(1);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
+
+  // A4 Print Tiling state
+  const [showPrintPanel, setShowPrintPanel] = useState<boolean>(false);
+  const [printMarginMm, setPrintMarginMm] = useState<number>(10);
+  const [skipBlankPages, setSkipBlankPages] = useState<boolean>(true);
+  const [tilingPlan, setTilingPlan] = useState<TilingPlan | null>(null);
+  const [generatingPrintPdf, setGeneratingPrintPdf] = useState<boolean>(false);
+  const [printProgress, setPrintProgress] = useState<string>('');
+  const [printResultMsg, setPrintResultMsg] = useState<string>('');
 
   // Transform state (base CSS scale is applied via GPU transform, NOT PDF re-render!)
   const [scalePercent, setScalePercent] = useState<number>(100);
@@ -140,6 +158,9 @@ export function ProjectorView() {
         if (cancelled) return;
 
         // 96/72 = 1.3333 is 100% physical CSS size; render at up to 2x for crisp zoom, capped to prevent mobile OOM
+        const rawVp = page.getViewport({ scale: 1 });
+        setTilingPlan(computeA4TilingPlan(rawVp.width, rawVp.height, printMarginMm, scaleRef.current));
+
         const baseViewport = page.getViewport({ scale: 96 / 72 });
         const maxSide = Math.max(baseViewport.width, baseViewport.height);
         const qualityFactor = Math.min(2.0, MAX_CANVAS_PX / Math.max(1, maxSide));
@@ -176,6 +197,91 @@ export function ProjectorView() {
       cancelled = true;
     };
   }, [pdfDoc, pageNum, showCalibration, applyGpuTransform]);
+
+  useEffect(() => {
+    if (!externalPdf) return;
+    let cancelled = false;
+    setError('');
+    setLoading(true);
+    setShowCalibration(false);
+    // Copy buffer because pdf.js transfers/detaches Uint8Array
+    const copy = new Uint8Array(externalPdf.bytes);
+    pdfjsLib
+      .getDocument({ data: copy })
+      .promise.then((doc) => {
+        if (cancelled) return;
+        setPdfDoc(doc);
+        setNumPages(doc.numPages);
+        setPageNum(1);
+        setFileName(externalPdf.name);
+        panRef.current = { x: 0, y: 0 };
+        setScalePercent(100);
+        setRotation(0);
+      })
+      .catch(() => {
+        if (!cancelled) setError('Не удалось открыть скачанный PDF-файл.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [externalPdf]);
+
+  useEffect(() => {
+    if (!pdfDoc) return;
+    pdfDoc.getPage(pageNum).then((p) => {
+      const vp = p.getViewport({ scale: 1 });
+      setTilingPlan(computeA4TilingPlan(vp.width, vp.height, printMarginMm, scalePercent));
+    });
+  }, [pdfDoc, pageNum, printMarginMm, scalePercent]);
+
+  const handleGenerateA4Pdf = async () => {
+    if (!pdfDoc) return;
+    setGeneratingPrintPdf(true);
+    setPrintResultMsg('');
+    setError('');
+    try {
+      const { bytes, pagesWritten, skippedPages } = await generateA4TiledPdf({
+        pdfDoc,
+        pageNum,
+        marginMm: printMarginMm,
+        scalePercent,
+        skipBlankPages,
+        onProgress: (cur, tot) => setPrintProgress(`Нарезка листа ${cur} из ${tot}…`),
+      });
+
+      const outName = `${(fileName || 'pattern').replace(/\.pdf$/i, '')}-A4-print.pdf`;
+
+      if (Capacitor.isNativePlatform()) {
+        let binary = '';
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        }
+        const b64 = btoa(binary);
+        await AppUpdater.saveAndOpenPdf({ base64: b64, fileName: outName });
+      } else {
+        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = outName;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+
+      setPrintResultMsg(
+        `Готово! Собрано ${pagesWritten} листов A4 (пропущено пустых: ${skippedPages}). Масштаб 100%, контрольный квадрат 5×5 см на 1-м листе.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Ошибка нарезки PDF на A4');
+    } finally {
+      setGeneratingPrintPdf(false);
+      setPrintProgress('');
+    }
+  };
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(!!document.fullscreenElement);
@@ -320,10 +426,91 @@ export function ProjectorView() {
             }`}
           >
             <Crosshair className="w-4 h-4" />
-            {showCalibration ? 'Скрыть калибровку' : 'Калибровка 10×10 см'}
+            {showCalibration ? 'Скрыть сетку' : 'Калибровка'}
           </button>
+
+          {pdfDoc && (
+            <button
+              onClick={() => setShowPrintPanel((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-sm font-medium transition ${
+                showPrintPanel
+                  ? 'bg-[#4B6B58] text-white border-[#4B6B58]'
+                  : 'bg-white border-[#EAE4DC] text-[#1F1D1B] hover:border-[#4B6B58]'
+              }`}
+            >
+              <Printer className="w-4 h-4" />
+              Печать на A4
+            </button>
+          )}
         </div>
       </div>
+
+      {/* A4 Tiling & Print Panel */}
+      {showPrintPanel && pdfDoc && tilingPlan && (
+        <div className="bg-white border border-[#4B6B58]/35 rounded-2xl p-4 space-y-3 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-[#1F1D1B]">
+                Раскладка и нарезка выкройки для печати на бумаге A4 (1:1)
+              </h2>
+              <p className="text-xs text-[#6E675F]">
+                Размер листа выкройки: <strong>{tilingPlan.pageWidthMm} × {tilingPlan.pageHeightMm} мм</strong> → сетка{' '}
+                <strong className="text-[#4B6B58]">{tilingPlan.cols} × {tilingPlan.rows} ({tilingPlan.totalTiles} листов A4)</strong>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <label className="flex items-center gap-1.5">
+              <span className="text-[#6E675F] font-medium">Поля принтера:</span>
+              <select
+                value={printMarginMm}
+                onChange={(e) => setPrintMarginMm(Number(e.target.value))}
+                className="rounded-lg border border-[#DDD5C9] bg-[#FAF8F5] px-2 py-1 font-semibold"
+              >
+                <option value={5}>5 мм</option>
+                <option value={10}>10 мм (реком.)</option>
+                <option value={15}>15 мм</option>
+              </select>
+            </label>
+
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#3F3A35]">
+              <input
+                type="checkbox"
+                checked={skipBlankPages}
+                onChange={(e) => setSkipBlankPages(e.target.checked)}
+                className="accent-[#4B6B58] w-4 h-4"
+              />
+              Экономия бумаги (пропускать пустые листы)
+            </label>
+          </div>
+
+          <button
+            type="button"
+            disabled={generatingPrintPdf}
+            onClick={handleGenerateA4Pdf}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#4B6B58] text-white text-xs sm:text-sm font-medium hover:bg-[#3C5848] disabled:opacity-60 transition"
+          >
+            {generatingPrintPdf ? (
+              <>
+                <RefreshCw className="w-4 h-4 animate-spin" />
+                {printProgress || 'Подготовка листов A4…'}
+              </>
+            ) : (
+              <>
+                <Printer className="w-4 h-4" />
+                Собрать PDF A4 для печати (с рамками склейки и квадратом 5×5 см)
+              </>
+            )}
+          </button>
+
+          {printResultMsg && (
+            <div className="rounded-xl bg-[#4B6B58]/10 border border-[#4B6B58]/30 p-2.5 text-xs text-[#2E4839]">
+              {printResultMsg}
+            </div>
+          )}
+        </div>
+      )}
 
       {error && (
         <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-sm text-rose-800">

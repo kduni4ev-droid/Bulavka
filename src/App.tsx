@@ -11,6 +11,7 @@ import {
 import { CatalogView } from './components/CatalogView';
 import { MachinesView } from './components/MachinesView';
 import { ProjectorView } from './components/ProjectorView';
+import { VectorEditorView } from './components/VectorEditorView';
 import { StashView } from './components/StashView';
 import { ProjectsView } from './components/ProjectsView';
 import { SettingsView } from './components/SettingsView';
@@ -95,7 +96,8 @@ export default function App() {
   const skipNextCloudSaveRef = useRef(false);
 
   // Auto-updater & PDF state
-  const [appVersion, setAppVersion] = useState<string>('1.0.0');
+  const [appVersion, setAppVersion] = useState<string>('1.2.0');
+  const [projectorMode, setProjectorMode] = useState<'projector' | 'editor'>('projector');
   const [externalPdf, setExternalPdf] = useState<{
     name: string;
     bytes: Uint8Array;
@@ -415,7 +417,45 @@ export default function App() {
               setCustomMachines={setCustomMachines}
             />
           )}
-          {activeTab === 'projector' && <ProjectorView externalPdf={externalPdf} />}
+          {activeTab === 'projector' && (
+            <div className="space-y-4">
+              <div className="flex gap-1.5 bg-[#EFEAE2] p-1 rounded-xl w-full sm:w-fit">
+                <button
+                  onClick={() => setProjectorMode('projector')}
+                  className={`flex-1 sm:flex-none px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition ${
+                    projectorMode === 'projector'
+                      ? 'bg-white text-[#1F1D1B] shadow-xs'
+                      : 'text-[#6E675F]'
+                  }`}
+                >
+                  Проектор 1:1 / Печать A4
+                </button>
+                <button
+                  onClick={() => setProjectorMode('editor')}
+                  className={`flex-1 sm:flex-none px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition ${
+                    projectorMode === 'editor'
+                      ? 'bg-white text-[#1F1D1B] shadow-xs'
+                      : 'text-[#6E675F]'
+                  }`}
+                >
+                  Редактор PDF / SVG
+                </button>
+              </div>
+
+              {projectorMode === 'projector' ? (
+                <ProjectorView externalPdf={externalPdf} />
+              ) : (
+                <VectorEditorView
+                  initialPdfBytes={externalPdf?.bytes}
+                  initialPdfName={externalPdf?.name}
+                  onExportToProjector={(name, bytes, openPrint) => {
+                    setExternalPdf({ name, bytes, openPrint, fitScaleX: 100, fitScaleY: 100 });
+                    setProjectorMode('projector');
+                  }}
+                />
+              )}
+            </div>
+          )}
           {activeTab === 'stash' && (
             <StashView
               stash={stash}
@@ -428,6 +468,15 @@ export default function App() {
               projects={projects}
               setProjects={setProjects}
               stash={stash}
+              setStash={setStash}
+              garage={garage}
+              onLogNeedleHours={(hrs) => {
+                setGarage((prev) =>
+                  prev.map((g, idx) =>
+                    idx === 0 ? { ...g, needleHours: Math.min(20, Number((g.needleHours + hrs).toFixed(1))) } : g
+                  )
+                );
+              }}
               onOpenPdfInProjector={(name, bytes, openPrint, fitScaleX, fitScaleY) => {
                 setExternalPdf({ name, bytes, openPrint, fitScaleX, fitScaleY });
                 navigateTab('projector');

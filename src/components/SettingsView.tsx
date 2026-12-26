@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { Capacitor } from '@capacitor/core';
 import {
@@ -20,6 +20,7 @@ import {
   ChevronDown,
   ChevronUp,
   X,
+  HardDrive,
 } from 'lucide-react';
 import { isFirebaseConfigured, YANDEX_CLIENT_ID } from '../config/firebaseConfig';
 import {
@@ -29,6 +30,7 @@ import {
   registerWithEmail,
 } from '../services/firebase';
 import { AppUpdater, type ReleaseInfo } from '../services/updater';
+import { clearAllCachedPdfs, getStorageStats } from '../services/pdfStore';
 import { APP_CHANGELOG } from '../data/changelog';
 import type { MeasurementProfile } from '../types';
 
@@ -84,6 +86,35 @@ export function SettingsView({
 
   // Changelog drawer state
   const [showChangelog, setShowChangelog] = useState(false);
+
+  // Storage & cache stats
+  const [storageStats, setStorageStats] = useState<{
+    pdfCount: number;
+    pdfMb: number;
+    localStorageMb: number;
+    totalMb: number;
+  } | null>(null);
+  const [cacheMsg, setCacheMsg] = useState('');
+
+  const refreshStorageStats = () => {
+    getStorageStats().then(setStorageStats).catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshStorageStats();
+  }, []);
+
+  const handleClearCache = async () => {
+    await clearAllCachedPdfs();
+    try {
+      window.localStorage.removeItem('bulavka_live_patterns_v2');
+    } catch {
+      // ignore
+    }
+    refreshStorageStats();
+    setCacheMsg('Кэш PDF и обновлённой базы очищен!');
+    setTimeout(() => setCacheMsg(''), 3000);
+  };
 
   const openNewProfile = () => {
     setEditingProfileId(null);
@@ -515,9 +546,38 @@ export function SettingsView({
         )}
       </section>
 
-      {/* 3. Backup, Changelog & Updates */}
+      {/* 3. Storage, Backup, Changelog & Updates */}
       <section className="bg-white border border-[#EAE4DC] rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#1F1D1B]">
+              <HardDrive className="w-4 h-4 text-[#4B6B58]" />
+              Память и кэш устройства
+            </div>
+            {storageStats && (
+              <span className="text-xs font-semibold text-[#6E675F]">
+                {storageStats.totalMb} МБ
+              </span>
+            )}
+          </div>
+          {storageStats && (
+            <p className="text-xs text-[#6E675F]">
+              Сохранённых PDF: <strong>{storageStats.pdfCount}</strong> ({storageStats.pdfMb} МБ) · Данные и фото:{' '}
+              <strong>{storageStats.localStorageMb} МБ</strong>
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={handleClearCache}
+            className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] text-xs font-medium text-[#4A453F] hover:border-rose-400 hover:text-rose-600 transition"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Очистить кэш PDF и каталога
+          </button>
+          {cacheMsg && <div className="text-xs text-[#4B6B58] font-medium">{cacheMsg}</div>}
+        </div>
+
+        <div className="pt-3 border-t border-[#F0EAE2] space-y-2">
           <div className="text-sm font-bold text-[#1F1D1B]">Резервная копия на устройство</div>
           <div className="grid grid-cols-2 gap-2">
             <button

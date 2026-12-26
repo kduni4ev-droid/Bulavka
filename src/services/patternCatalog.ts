@@ -7,9 +7,7 @@ import type {
   PatternDifficulty,
   UserMeasurements,
 } from '../types';
-import { GITHUB_OWNER, GITHUB_REPO } from './updater';
-
-const GITHUB_RAW_BASE = `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/main/releases`;
+import { fetchWithMirror, GITHUB_OWNER, GITHUB_REPO } from './updater';
 
 export interface SizeMatch {
   ru: number;
@@ -260,18 +258,14 @@ export async function fetchLiveOpenPatterns(): Promise<ParsedPattern[]> {
 }
 
 export async function fetchGitHubPatterns(): Promise<ParsedPattern[]> {
-  const res = await fetch(`${GITHUB_RAW_BASE}/patterns.json?t=${Date.now()}`, {
-    cache: 'no-store',
-  });
+  const res = await fetchWithMirror('patterns.json');
   if (!res.ok) throw new Error(`GitHub patterns HTTP ${res.status}`);
   const data = (await res.json()) as { patterns?: ParsedPattern[] };
   return Array.isArray(data.patterns) ? data.patterns : [];
 }
 
 export async function fetchCommunityReviews(): Promise<CommunityReview[]> {
-  const res = await fetch(`${GITHUB_RAW_BASE}/community.json?t=${Date.now()}`, {
-    cache: 'no-store',
-  });
+  const res = await fetchWithMirror('community.json');
   if (!res.ok) return [];
   const data = (await res.json()) as { reviews?: CommunityReview[] };
   return Array.isArray(data.reviews) ? data.reviews : [];

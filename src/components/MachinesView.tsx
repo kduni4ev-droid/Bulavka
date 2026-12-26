@@ -778,18 +778,28 @@ export function MachinesView({
                           style={{ width: `${progress}%` }}
                         />
                       </div>
-                      <div className="flex items-center gap-2 pt-1">
-                        <button
-                          onClick={() => incrementHours(item.specId, 1)}
-                          className="flex-1 py-1.5 rounded-lg bg-white border border-[#DDD5C9] text-xs font-medium hover:border-[#C85A3F] transition"
-                        >
-                          +1 час шитья
-                        </button>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {(
+                          [
+                            ['Футболка +1.5ч', 1.5],
+                            ['Худи +2.5ч', 2.5],
+                            ['Брюки +3ч', 3],
+                            ['Пальто +6ч', 6],
+                          ] as [string, number][]
+                        ).map(([lbl, hrs]) => (
+                          <button
+                            key={lbl}
+                            onClick={() => incrementHours(item.specId, hrs)}
+                            className="px-2 py-1 rounded-lg bg-white border border-[#DDD5C9] text-[11px] font-medium hover:border-[#C85A3F] transition"
+                          >
+                            {lbl}
+                          </button>
+                        ))}
                         <button
                           onClick={() => resetNeedle(item.specId)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-[#DDD5C9] text-xs font-medium text-[#4B6B58] hover:border-[#4B6B58] transition"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#4B6B58]/10 border border-[#4B6B58]/30 text-[11px] font-semibold text-[#2E4839] hover:bg-[#4B6B58]/20 transition"
                         >
-                          <RotateCcw className="w-3.5 h-3.5" /> Игла новая
+                          <RotateCcw className="w-3 h-3" /> Новая игла
                         </button>
                       </div>
                     </div>

@@ -79,6 +79,8 @@ export interface StashItem {
   widthCm: number;
   color: string;
   status: 'in_stock' | 'reserved' | 'used';
+  isScrap?: boolean;
+  pricePerMeter?: number;
   prewashed: boolean;
   notes: string;
   photoDataUrl?: string;
@@ -106,6 +108,10 @@ export interface SewingProject {
   fitScaleX?: number; // % width adjustment (e.g. 100 = 1:1)
   fitScaleY?: number; // % height/length adjustment (e.g. 96 = shorter)
   profileId?: string;
+  usedMeters?: number;
+  fabricDeducted?: boolean;
+  fabricCost?: number;
+  notionsCost?: number;
   steps: ProjectStep[];
   createdAt: string;
 }

@@ -1,200 +1,436 @@
 import { useMemo, useState } from 'react';
-import { Download, Ruler, Scissors } from 'lucide-react';
+import { Download, Ruler, Scissors, Projector, Printer } from 'lucide-react';
 import type { UserMeasurements } from '../types';
+import type { PathCommand, PatternDocument, PatternPath, PatternPiece } from '../types/patternDocument';
+import {
+  computeCommandsLengthMm,
+  exportPatternDocumentToPdf,
+  offsetClosedPathMm,
+  patternDocumentToSvgString,
+} from '../utils/patternGeometry';
 
 interface BasePatternBuilderProps {
   measurements: UserMeasurements;
   setMeasurements: React.Dispatch<React.SetStateAction<UserMeasurements>>;
   onSaveToProjects: (title: string, summary: string, sizeLabel: string) => void;
+  onOpenPdfInProjector: (name: string, bytes: Uint8Array, openPrint?: boolean) => void;
 }
 
 type BaseBlockType = 'straight_skirt' | 'circle_skirt' | 'bodice_block' | 'sweatshirt_block';
+type NecklineType = 'round' | 'vneck' | 'boat';
 
 export function BasePatternBuilder({
   measurements,
   setMeasurements,
   onSaveToProjects,
+  onOpenPdfInProjector,
 }: BasePatternBuilderProps) {
-  const [blockType, setBlockType] = useState<BaseBlockType>('straight_skirt');
-  const [lengthCm, setLengthCm] = useState<number>(62);
-  const [easeCm, setEaseCm] = useState<number>(2);
+  const [blockType, setBlockType] = useState<BaseBlockType>('bodice_block');
+  const [lengthDeltaCm, setLengthDeltaCm] = useState<number>(0);
+  const [sleeveDeltaCm, setSleeveDeltaCm] = useState<number>(0);
+  const [easeCm, setEaseCm] = useState<number>(4);
   const [allowanceMm, setAllowanceMm] = useState<number>(10);
+
+  // Node editor controls for Neckline
+  const [necklineType, setNecklineType] = useState<NecklineType>('round');
+  const [neckWidthDeltaMm, setNeckWidthDeltaMm] = useState<number>(0);
+  const [neckDepthDeltaMm, setNeckDepthDeltaMm] = useState<number>(0);
+
+  const [exporting, setExporting] = useState(false);
 
   const { heightCm, bustCm, waistCm, hipsCm } = measurements;
 
-  // Parametric construction math (in cm)
-  const calc = useMemo(() => {
-    const hipDepth = Number((heightCm * 0.115).toFixed(1)); // высота бёдер ~18-20 см
-    const backWaistLen = Number((heightCm * 0.245).toFixed(1)); // Дтс ~40-43 см
-    const armholeDepth = Number((bustCm * 0.1 + 11.5).toFixed(1)); // глубина проймы
+  // Build real 1:1 millimeter PatternDocument
+  const built = useMemo(() => {
+    const hipDepthMm = heightCm * 1.15; // ~193 mm
+    const backWaistMm = heightCm * 2.45; // ~412 mm
+    const armholeDepthMm = (bustCm * 0.1 + 11.5) * 10;
+
+    const layers = [
+      { id: 'contour', name: 'Контур детали', color: '#C85A3F', visible: true },
+      { id: 'allowance', name: `Припуск ${allowanceMm} мм`, color: '#4B6B58', visible: allowanceMm > 0 },
+      { id: 'guides', name: 'Разметка и вытачки', color: '#1F1D1B', visible: true },
+    ];
+
+    const paths: PatternPath[] = [];
+    const pieces: PatternPiece[] = [];
+    let widthMm = 500;
+    let heightMm = 600;
+    let title = '';
+    let summary: string[] = [];
+    let necklineArcCm: number | null = null;
 
     if (blockType === 'straight_skirt') {
-      const halfHips = Number(((hipsCm + easeCm) / 2).toFixed(1));
-      const halfWaist = Number(((waistCm + easeCm * 0.5) / 2).toFixed(1));
-      const totalDart = Math.max(0, Number((halfHips - halfWaist).toFixed(1)));
-      const sideDart = Number((totalDart * 0.5).toFixed(1));
-      const backDart = Number((totalDart * 0.3).toFixed(1));
-      const frontDart = Number((totalDart * 0.2).toFixed(1));
-      const backWidth = Number((halfHips / 2 - 0.5).toFixed(1));
-      const frontWidth = Number((halfHips / 2 + 0.5).toFixed(1));
-      const fabricMeters = Number(((lengthCm + 15) / 100).toFixed(2));
-      return {
-        title: 'Базовая прямая юбка (с вытачками)',
-        summary: [
-          `Ширина сетки (1/2 ОБ + прибавка): ${halfHips} см (спинка ${backWidth} см, перед ${frontWidth} см)`,
-          `Длина юбки: ${lengthCm} см · Линия бёдер: ${hipDepth} см от талии`,
-          `Суммарный раствор вытачек: ${totalDart} см → боковая ${sideDart} см, задняя ${backDart} см (длина 14 см), передняя ${frontDart} см (длина 10 см)`,
-          `Припуски: ${allowanceMm} мм (на подгибку низа 30–40 мм)`,
-          `Ориентировочный расход ткани (шир. 140 см): ~${fabricMeters} м`,
+      const lenMm = Math.max(300, 620 + lengthDeltaCm * 10);
+      const halfHipsMm = ((hipsCm + easeCm) / 2) * 10;
+      const halfWaistMm = ((waistCm + easeCm * 0.5) / 2) * 10;
+      const totalDartMm = Math.max(0, halfHipsMm - halfWaistMm);
+      const sideDartMm = totalDartMm * 0.5;
+      const backW = halfHipsMm / 2 - 5;
+      const frontW = halfHipsMm / 2 + 5;
+      const gap = 50;
+
+      // Back piece (mm)
+      const backCmds: PathCommand[] = [
+        { type: 'M', x: 0, y: 0 },
+        { type: 'L', x: backW - sideDartMm / 2, y: 0 },
+        { type: 'Q', cpx: backW, cpy: hipDepthMm * 0.5, x: backW, y: hipDepthMm },
+        { type: 'L', x: backW, y: lenMm },
+        { type: 'L', x: 0, y: lenMm },
+        { type: 'Z' },
+      ];
+      paths.push({
+        id: 'skirt-back',
+        layerId: 'contour',
+        pieceId: 'back',
+        role: 'contour',
+        strokeColor: '#C85A3F',
+        strokeWidthMm: 0.9,
+        closed: true,
+        commands: backCmds,
+      });
+
+      // Front piece (mm)
+      const fx = backW + gap;
+      const frontCmds: PathCommand[] = [
+        { type: 'M', x: fx + sideDartMm / 2, y: 0 },
+        { type: 'L', x: fx + frontW, y: 0 },
+        { type: 'L', x: fx + frontW, y: lenMm },
+        { type: 'L', x: fx, y: lenMm },
+        { type: 'L', x: fx, y: hipDepthMm },
+        { type: 'Q', cpx: fx, cpy: hipDepthMm * 0.5, x: fx + sideDartMm / 2, y: 0 },
+        { type: 'Z' },
+      ];
+      paths.push({
+        id: 'skirt-front',
+        layerId: 'contour',
+        pieceId: 'front',
+        role: 'contour',
+        strokeColor: '#C85A3F',
+        strokeWidthMm: 0.9,
+        closed: true,
+        commands: frontCmds,
+      });
+
+      // Hip line guide
+      paths.push({
+        id: 'skirt-hip-guide',
+        layerId: 'guides',
+        pieceId: 'back',
+        role: 'guide',
+        strokeColor: '#6E675F',
+        strokeWidthMm: 0.5,
+        dashed: true,
+        closed: false,
+        commands: [
+          { type: 'M', x: 0, y: hipDepthMm },
+          { type: 'L', x: backW, y: hipDepthMm },
+          { type: 'M', x: fx, y: hipDepthMm },
+          { type: 'L', x: fx + frontW, y: hipDepthMm },
         ],
-        metrics: { halfHips, backWidth, frontWidth, hipDepth, sideDart, backDart, frontDart, fabricMeters },
-      };
+      });
+
+      // Clipper2 seam allowance
+      if (allowanceMm > 0) {
+        [backCmds, frontCmds].forEach((cmds, idx) => {
+          const offsets = offsetClosedPathMm(cmds, allowanceMm);
+          offsets.forEach((off, j) => {
+            paths.push({
+              id: `skirt-sa-${idx}-${j}`,
+              layerId: 'allowance',
+              pieceId: idx === 0 ? 'back' : 'front',
+              role: 'seam_allowance',
+              strokeColor: '#4B6B58',
+              strokeWidthMm: 0.6,
+              dashed: true,
+              closed: true,
+              commands: off,
+            });
+          });
+        });
+      }
+
+      pieces.push(
+        { id: 'back', name: 'Back (Spinka)', labelPos: { x: 25, y: lenMm * 0.5 } },
+        { id: 'front', name: 'Front (Pered)', labelPos: { x: fx + 25, y: lenMm * 0.5 } }
+      );
+      widthMm = fx + frontW + allowanceMm * 2;
+      heightMm = lenMm + allowanceMm * 2;
+      title = 'Базовая прямая юбка (мм)';
+      summary = [
+        `Длина юбки: ${(lenMm / 10).toFixed(1)} см · Линия бёдер: ${(hipDepthMm / 10).toFixed(1)} см`,
+        `Спинка: ${(backW / 10).toFixed(1)} см · Перед: ${(frontW / 10).toFixed(1)} см · Вытачки суммарно: ${(totalDartMm / 10).toFixed(1)} см`,
+        `Припуски (Clipper2): ${allowanceMm > 0 ? `${allowanceMm} мм` : 'без припусков'}`,
+      ];
+    } else if (blockType === 'circle_skirt') {
+      const lenMm = Math.max(300, 620 + lengthDeltaCm * 10);
+      const rHalfMm = ((waistCm + easeCm) / Math.PI) * 10;
+      const rOuterMm = rHalfMm + lenMm;
+
+      // Quarter-circle panel (cut 2 on fold for half-circle)
+      const cmds: PathCommand[] = [
+        { type: 'M', x: rHalfMm, y: 0 },
+        { type: 'L', x: rOuterMm, y: 0 },
+        {
+          type: 'C',
+          cp1x: rOuterMm,
+          cp1y: rOuterMm * 0.552,
+          cp2x: rOuterMm * 0.552,
+          cp2y: rOuterMm,
+          x: 0,
+          y: rOuterMm,
+        },
+        { type: 'L', x: 0, y: rHalfMm },
+        {
+          type: 'C',
+          cp1x: rHalfMm * 0.552,
+          cp1y: rHalfMm,
+          cp2x: rHalfMm,
+          cp2y: rHalfMm * 0.552,
+          x: rHalfMm,
+          y: 0,
+        },
+        { type: 'Z' },
+      ];
+      paths.push({
+        id: 'circle-main',
+        layerId: 'contour',
+        pieceId: 'panel',
+        role: 'contour',
+        strokeColor: '#C85A3F',
+        strokeWidthMm: 0.9,
+        closed: true,
+        commands: cmds,
+      });
+
+      if (allowanceMm > 0) {
+        offsetClosedPathMm(cmds, allowanceMm).forEach((off, j) => {
+          paths.push({
+            id: `circle-sa-${j}`,
+            layerId: 'allowance',
+            pieceId: 'panel',
+            role: 'seam_allowance',
+            strokeColor: '#4B6B58',
+            strokeWidthMm: 0.6,
+            dashed: true,
+            closed: true,
+            commands: off,
+          });
+        });
+      }
+
+      pieces.push({
+        id: 'panel',
+        name: 'Half-Circle (1/2)',
+        labelPos: { x: rOuterMm * 0.35, y: rOuterMm * 0.55 },
+      });
+      widthMm = rOuterMm + allowanceMm * 2;
+      heightMm = rOuterMm + allowanceMm * 2;
+      title = 'Юбка-полусолнце (мм)';
+      summary = [
+        `Радиус талии (полусолнце): ${(rHalfMm / 10).toFixed(1)} см · Длина: ${(lenMm / 10).toFixed(1)} см`,
+        `Внешний радиус: ${(rOuterMm / 10).toFixed(1)} см`,
+        `Припуски (Clipper2): ${allowanceMm > 0 ? `${allowanceMm} мм` : 'без припусков'}`,
+      ];
+    } else {
+      // Bodice OR Sweatshirt with full interactive Neckline Node Editor & Independent Length/Sleeve!
+      const isSweat = blockType === 'sweatshirt_block';
+      const totalEaseMm = (isSweat ? Math.max(10, easeCm + 10) : Math.max(4, easeCm)) * 10;
+      const quarterW = ((bustCm * 10 + totalEaseMm) / 4);
+      const baseLenMm = (isSweat ? 640 : backWaistMm + hipDepthMm * 0.7) + lengthDeltaCm * 10;
+      const bodyLenMm = Math.max(360, baseLenMm);
+      const armMm = armholeDepthMm + (isSweat ? 35 : 0);
+
+      // Neckline geometry with width & depth adjustments
+      const baseNeckW = bustCm * 0.75 + 10; // ~76 mm
+      const neckW = Math.max(55, Math.min(quarterW - 25, baseNeckW + neckWidthDeltaMm));
+      const baseFrontNeckD = necklineType === 'boat' ? 45 : necklineType === 'vneck' ? 145 : 85;
+      const frontNeckD = Math.max(30, Math.min(armMm + 60, baseFrontNeckD + neckDepthDeltaMm));
+      const backNeckD = Math.max(20, (necklineType === 'boat' ? 28 : 25) + neckDepthDeltaMm * 0.2);
+
+      // Front neck curve commands (measured for exact arc length!)
+      const frontNeckCmds: PathCommand[] =
+        necklineType === 'vneck'
+          ? [
+              { type: 'M', x: 0, y: frontNeckD },
+              { type: 'L', x: neckW, y: 0 },
+            ]
+          : [
+              { type: 'M', x: 0, y: frontNeckD },
+              {
+                type: 'C',
+                cp1x: neckW * (necklineType === 'boat' ? 0.65 : 0.58),
+                cp1y: frontNeckD,
+                cp2x: neckW,
+                cp2y: frontNeckD * (necklineType === 'boat' ? 0.4 : 0.55),
+                x: neckW,
+                y: 0,
+              },
+            ];
+
+      const backNeckCmds: PathCommand[] = [
+        { type: 'M', x: 0, y: backNeckD },
+        {
+          type: 'Q',
+          cpx: neckW * 0.7,
+          cpy: backNeckD,
+          x: neckW,
+          y: 0,
+        },
+      ];
+
+      // Full neckline perimeter (2 * front half + 2 * back half)
+      const fullNeckMm =
+        (computeCommandsLengthMm(frontNeckCmds) + computeCommandsLengthMm(backNeckCmds)) * 2;
+      necklineArcCm = Number((fullNeckMm / 10).toFixed(1));
+
+      // Front piece (half on fold)
+      const frontCmds: PathCommand[] = [
+        ...frontNeckCmds,
+        { type: 'L', x: quarterW - (isSweat ? 0 : 18), y: 22 },
+        {
+          type: 'Q',
+          cpx: quarterW - (isSweat ? 5 : 22),
+          cpy: armMm * 0.75,
+          x: quarterW,
+          y: armMm,
+        },
+        { type: 'L', x: quarterW, y: bodyLenMm },
+        { type: 'L', x: 0, y: bodyLenMm },
+        { type: 'Z' },
+      ];
+
+      // Back piece shifted right
+      const bx = quarterW + 65;
+      const backCmds: PathCommand[] = [
+        { type: 'M', x: bx, y: backNeckD },
+        { type: 'Q', cpx: bx + neckW * 0.7, cpy: backNeckD, x: bx + neckW, y: 0 },
+        { type: 'L', x: bx + quarterW - (isSweat ? 0 : 16), y: 20 },
+        {
+          type: 'Q',
+          cpx: bx + quarterW - (isSweat ? 5 : 18),
+          cpy: armMm * 0.75,
+          x: bx + quarterW,
+          y: armMm,
+        },
+        { type: 'L', x: bx + quarterW, y: bodyLenMm },
+        { type: 'L', x: bx, y: bodyLenMm },
+        { type: 'Z' },
+      ];
+
+      // Sleeve piece (independent length control!)
+      const sx = bx + quarterW + 65;
+      const sleeveLenMm = Math.max(180, heightCm * 3.5 + sleeveDeltaCm * 10);
+      const sleeveTopW = isSweat ? armMm * 1.65 : armMm * 1.45;
+      const sleeveCuffW = isSweat ? 220 : 210;
+      const capH = isSweat ? 65 : 135;
+      const sleeveCmds: PathCommand[] = [
+        { type: 'M', x: sx, y: capH },
+        {
+          type: 'C',
+          cp1x: sx + sleeveTopW * 0.25,
+          cp1y: 0,
+          cp2x: sx + sleeveTopW * 0.75,
+          cp2y: 0,
+          x: sx + sleeveTopW,
+          y: capH,
+        },
+        { type: 'L', x: sx + sleeveTopW / 2 + sleeveCuffW / 2, y: sleeveLenMm },
+        { type: 'L', x: sx + sleeveTopW / 2 - sleeveCuffW / 2, y: sleeveLenMm },
+        { type: 'Z' },
+      ];
+
+      const mainPieces: [string, string, PathCommand[]][] = [
+        ['front', 'Front (1/2)', frontCmds],
+        ['back', 'Back (1/2)', backCmds],
+        ['sleeve', 'Sleeve', sleeveCmds],
+      ];
+
+      for (const [pid, pname, cmds] of mainPieces) {
+        paths.push({
+          id: `base-${pid}`,
+          layerId: 'contour',
+          pieceId: pid,
+          role: 'contour',
+          strokeColor: '#C85A3F',
+          strokeWidthMm: 0.9,
+          closed: true,
+          commands: cmds,
+        });
+        if (allowanceMm > 0) {
+          offsetClosedPathMm(cmds, allowanceMm).forEach((off, j) => {
+            paths.push({
+              id: `base-sa-${pid}-${j}`,
+              layerId: 'allowance',
+              pieceId: pid,
+              role: 'seam_allowance',
+              strokeColor: '#4B6B58',
+              strokeWidthMm: 0.6,
+              dashed: true,
+              closed: true,
+              commands: off,
+            });
+          });
+        }
+        pieces.push({
+          id: pid,
+          name: pname,
+          labelPos: {
+            x: pid === 'front' ? 25 : pid === 'back' ? bx + 25 : sx + sleeveTopW * 0.3,
+            y: bodyLenMm * 0.55,
+          },
+        });
+      }
+
+      widthMm = sx + sleeveTopW + allowanceMm * 2;
+      heightMm = Math.max(bodyLenMm, sleeveLenMm) + allowanceMm * 2;
+      title = isSweat ? 'Базовый свитшот (мм)' : 'Базовая основа лифа / блузы (мм)';
+      summary = [
+        `Длина изделия: ${(bodyLenMm / 10).toFixed(1)} см · Длина рукава: ${(sleeveLenMm / 10).toFixed(1)} см`,
+        `Горловина (${necklineType === 'vneck' ? 'V-вырез' : necklineType === 'boat' ? 'лодочка' : 'круглая'}): длина дуги ${necklineArcCm} см`,
+        `Рекомендуемая длина бейки/обтачки из кашкорсе (×0.8): ${(necklineArcCm * 0.8).toFixed(1)} см`,
+        `Припуски на швы (Clipper2): ${allowanceMm > 0 ? `${allowanceMm} мм` : 'без припусков'}`,
+      ];
     }
 
-    if (blockType === 'circle_skirt') {
-      const radiusFull = Number(((waistCm + easeCm) / (2 * Math.PI)).toFixed(1));
-      const radiusHalf = Number(((waistCm + easeCm) / Math.PI).toFixed(1));
-      const fabricHalf = Number((((radiusHalf + lengthCm) * 2 + 15) / 100).toFixed(2));
-      return {
-        title: 'Юбка-полусолнце / солнце (расчёт радиуса)',
-        summary: [
-          `Радиус талии для полусолнца: R = ${radiusHalf} см`,
-          `Радиус талии для полного солнца: R = ${radiusFull} см`,
-          `Длина юбки: ${lengthCm} см · Внешний радиус (полусолнце): ${(radiusHalf + lengthCm).toFixed(1)} см`,
-          `Припуски: ${allowanceMm} мм (по талии 10 мм, низ — московский шов или обтачка)`,
-          `Расход ткани для полусолнца (шир. 150 см): ~${fabricHalf} м`,
-        ],
-        metrics: { radiusFull, radiusHalf, fabricHalf },
-      };
-    }
-
-    if (blockType === 'bodice_block') {
-      const halfBust = Number(((bustCm + Math.max(4, easeCm + 4)) / 2).toFixed(1));
-      const backW = Number((bustCm * 0.18 + 2).toFixed(1));
-      const frontW = Number((bustCm * 0.19 + 2.5).toFixed(1));
-      const armholeW = Number((halfBust - backW - frontW).toFixed(1));
-      const bustDart = Number(Math.max(2, (bustCm - 76) * 0.22).toFixed(1));
-      const fabricMeters = Number(((backWaistLen + hipDepth + 65) / 100).toFixed(2));
-      return {
-        title: 'Базовая основа лифа / платья (до бёдер)',
-        summary: [
-          `Ширина базисной сетки (1/2 ОГ + свобода): ${halfBust} см`,
-          `Ширина спинки: ${backW} см · Ширина проймы: ${armholeW} см · Ширина переда: ${frontW} см`,
-          `Длина спины до талии (Дтс): ${backWaistLen} см · Глубина проймы: ${armholeDepth} см`,
-          `Раствор нагрудной вытачки: ${bustDart} см`,
-          `Припуски: ${allowanceMm} мм · Расход ткани на блузу/лиф: ~${fabricMeters} м`,
-        ],
-        metrics: { halfBust, backW, frontW, armholeW, backWaistLen, armholeDepth, bustDart },
-      };
-    }
-
-    // sweatshirt_block
-    const totalEase = Math.max(8, easeCm + 10);
-    const halfWidth = Number(((bustCm + totalEase) / 2).toFixed(1));
-    const quarterWidth = Number((halfWidth / 2).toFixed(1));
-    const sleeveLen = Number((heightCm * 0.36).toFixed(1));
-    const fabricMeters = Number(((lengthCm + sleeveLen + 25) / 100).toFixed(2));
-    return {
-      title: 'Базовый свитшот / лонгслив (спущенное плечо)',
-      summary: [
-        `Ширина полочки и спинки (1/2 обхвата с оверсайз-прибавкой +${totalEase} см): ${halfWidth} см (1/4 детали: ${quarterWidth} см)`,
-        `Длина изделия: ${lengthCm} см · Глубина проймы: ${(armholeDepth + 3).toFixed(1)} см`,
-        `Длина рукава (от горловины/плеча): ${sleeveLen} см`,
-        `Припуски под 4-ниточный оверлок: 7 мм (на манжеты и пояс — кашкорсе 0.8 от длины среза)`,
-        `Ориентировочный расход футера (шир. 180 см): ~${fabricMeters} м`,
-      ],
-      metrics: { halfWidth, quarterWidth, sleeveLen, armholeDepth: armholeDepth + 3 },
+    const doc: PatternDocument = {
+      id: `doc-${blockType}`,
+      title,
+      units: 'mm',
+      widthMm,
+      heightMm,
+      layers,
+      pieces,
+      paths,
     };
-  }, [blockType, heightCm, bustCm, waistCm, hipsCm, lengthCm, easeCm, allowanceMm]);
 
-  // Generate clean blueprint SVG preview with real cm labels
-  const svgMarkup = useMemo(() => {
-    if (blockType === 'straight_skirt') {
-      const m = calc.metrics as {
-        halfHips: number;
-        backWidth: number;
-        frontWidth: number;
-        hipDepth: number;
-        sideDart: number;
-        backDart: number;
-        frontDart: number;
-      };
-      const w = 360;
-      const h = 300;
-      const sx = 280 / Math.max(30, m.halfHips);
-      const sy = 230 / Math.max(40, lengthCm);
-      const left = 40;
-      const top = 35;
-      const totalW = m.halfHips * sx;
-      const totalH = lengthCm * sy;
-      const splitX = left + m.backWidth * sx;
-      const hipY = top + m.hipDepth * sy;
-      const sideD = (m.sideDart / 2) * sx;
+    return { doc, title, summary, necklineArcCm };
+  }, [
+    blockType,
+    heightCm,
+    bustCm,
+    waistCm,
+    hipsCm,
+    lengthDeltaCm,
+    sleeveDeltaCm,
+    easeCm,
+    allowanceMm,
+    necklineType,
+    neckWidthDeltaMm,
+    neckDepthDeltaMm,
+  ]);
 
-      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
-        <rect width="${w}" height="${h}" fill="#FAF8F5"/>
-        <!-- Grid box -->
-        <rect x="${left}" y="${top}" width="${totalW}" height="${totalH}" fill="#FFFFFF" stroke="#C85A3F" stroke-width="2"/>
-        <!-- Hip line -->
-        <line x1="${left}" y1="${hipY}" x2="${left + totalW}" y2="${hipY}" stroke="#4B6B58" stroke-dasharray="5,4" stroke-width="1.5"/>
-        <!-- Side seam & dart -->
-        <line x1="${splitX}" y1="${hipY}" x2="${splitX}" y2="${top + totalH}" stroke="#1F1D1B" stroke-width="1.5"/>
-        <path d="M ${splitX - sideD} ${top} Q ${splitX - sideD * 0.2} ${(top + hipY) / 2} ${splitX} ${hipY} Q ${splitX + sideD * 0.2} ${(top + hipY) / 2} ${splitX + sideD} ${top}" fill="#C85A3F22" stroke="#C85A3F" stroke-width="1.8"/>
-        <!-- Back dart -->
-        <polygon points="${left + m.backWidth * sx * 0.45 - 6},${top} ${left + m.backWidth * sx * 0.45},${top + 52} ${left + m.backWidth * sx * 0.45 + 6},${top}" fill="#C85A3F22" stroke="#C85A3F" stroke-width="1.5"/>
-        <!-- Front dart -->
-        <polygon points="${splitX + m.frontWidth * sx * 0.55 - 5},${top} ${splitX + m.frontWidth * sx * 0.55},${top + 38} ${splitX + m.frontWidth * sx * 0.55 + 5},${top}" fill="#C85A3F22" stroke="#C85A3F" stroke-width="1.5"/>
-        <!-- Labels -->
-        <text x="${left + 8}" y="${top + 22}" font-size="11" font-family="sans-serif" fill="#1F1D1B" font-weight="bold">Спинка (${m.backWidth} см)</text>
-        <text x="${splitX + 8}" y="${top + 22}" font-size="11" font-family="sans-serif" fill="#1F1D1B" font-weight="bold">Перед (${m.frontWidth} см)</text>
-        <text x="${left + 8}" y="${hipY - 5}" font-size="10" font-family="sans-serif" fill="#4B6B58">Линия бёдер (${m.hipDepth} см)</text>
-        <text x="${left + totalW / 2}" y="${top + totalH + 18}" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#6E675F">Ширина 1/2: ${m.halfHips} см · Длина: ${lengthCm} см</text>
-      </svg>`;
+  const svgMarkup = useMemo(() => patternDocumentToSvgString(built.doc), [built.doc]);
+
+  const handleExportToProjectorOrA4 = async (openPrint: boolean) => {
+    setExporting(true);
+    try {
+      const pdfBytes = await exportPatternDocumentToPdf(built.doc);
+      onOpenPdfInProjector(`${built.title}.pdf`, pdfBytes, openPrint);
+    } finally {
+      setExporting(false);
     }
-
-    if (blockType === 'circle_skirt') {
-      const m = calc.metrics as { radiusHalf: number; radiusFull: number };
-      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 260" width="360" height="260">
-        <rect width="360" height="260" fill="#FAF8F5"/>
-        <path d="M 40 210 A 140 140 0 0 1 320 210 L 235 210 A 55 55 0 0 0 125 210 Z" fill="#FFFFFF" stroke="#C85A3F" stroke-width="2.2"/>
-        <line x1="180" y1="210" x2="180" y2="155" stroke="#4B6B58" stroke-dasharray="4,3" stroke-width="1.5"/>
-        <line x1="180" y1="155" x2="180" y2="70" stroke="#1F1D1B" stroke-width="1.5"/>
-        <text x="180" y="188" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#4B6B58" font-weight="bold">R = ${m.radiusHalf} см</text>
-        <text x="186" y="116" font-size="11" font-family="sans-serif" fill="#1F1D1B" font-weight="bold">L = ${lengthCm} см</text>
-        <text x="180" y="238" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#6E675F">Полусолнце: R талии = ${m.radiusHalf} см · Полное солнце: R = ${m.radiusFull} см</text>
-      </svg>`;
-    }
-
-    if (blockType === 'bodice_block') {
-      const m = calc.metrics as { halfBust: number; backW: number; frontW: number; backWaistLen: number; armholeDepth: number };
-      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 280" width="360" height="280">
-        <rect width="360" height="280" fill="#FAF8F5"/>
-        <rect x="45" y="30" width="270" height="210" fill="#FFFFFF" stroke="#DDD5C9" stroke-width="1.5"/>
-        <!-- Back & Front bodice silhouette -->
-        <path d="M 45 42 Q 72 42 82 32 L 132 42 Q 138 95 178 105 Q 218 95 224 42 L 274 32 Q 288 55 315 58 L 315 240 L 45 240 Z" fill="#C85A3F12" stroke="#C85A3F" stroke-width="2"/>
-        <line x1="45" y1="105" x2="315" y2="105" stroke="#4B6B58" stroke-dasharray="5,4" stroke-width="1.4"/>
-        <line x1="45" y1="185" x2="315" y2="185" stroke="#1F1D1B" stroke-dasharray="4,4" stroke-width="1.2"/>
-        <line x1="178" y1="105" x2="178" y2="240" stroke="#1F1D1B" stroke-width="1.2"/>
-        <text x="55" y="98" font-size="10" font-family="sans-serif" fill="#4B6B58">Грудь (пройма ${m.armholeDepth} см)</text>
-        <text x="55" y="178" font-size="10" font-family="sans-serif" fill="#1F1D1B">Талия (Дтс ${m.backWaistLen} см)</text>
-        <text x="180" y="262" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#6E675F">Сетка 1/2: ${m.halfBust} см (Спинка ${m.backW} · Перед ${m.frontW})</text>
-      </svg>`;
-    }
-
-    const m = calc.metrics as { halfWidth: number; sleeveLen: number };
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 270" width="360" height="270">
-      <rect width="360" height="270" fill="#FAF8F5"/>
-      <!-- Sweatshirt body -->
-      <path d="M 55 45 L 95 35 Q 115 48 135 35 L 175 45 L 175 225 L 55 225 Z" fill="#FFFFFF" stroke="#C85A3F" stroke-width="2"/>
-      <!-- Sleeve -->
-      <path d="M 210 55 L 315 55 L 295 215 L 230 215 Z" fill="#FFFFFF" stroke="#4B6B58" stroke-width="2"/>
-      <text x="115" y="135" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#1F1D1B" font-weight="bold">Полочка / Спинка</text>
-      <text x="115" y="152" text-anchor="middle" font-size="10" font-family="sans-serif" fill="#6E675F">${m.halfWidth} × ${lengthCm} см</text>
-      <text x="262" y="135" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#4B6B58" font-weight="bold">Рукав</text>
-      <text x="262" y="152" text-anchor="middle" font-size="10" font-family="sans-serif" fill="#6E675F">L = ${m.sleeveLen} см</text>
-      <text x="180" y="252" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#6E675F">Припуск под оверлок: 7 мм · Оверсайз-посадка</text>
-    </svg>`;
-  }, [blockType, calc.metrics, lengthCm]);
+  };
 
   const handleDownloadSvg = () => {
     const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
@@ -206,21 +442,22 @@ export function BasePatternBuilder({
     URL.revokeObjectURL(url);
   };
 
+  const hasNeckline = blockType === 'bodice_block' || blockType === 'sweatshirt_block';
+
   return (
     <div className="space-y-4">
-      {/* Selector + Measurements */}
       <div className="bg-white border border-[#EAE4DC] rounded-2xl p-4 space-y-4">
         <div>
           <label className="block text-xs font-semibold uppercase tracking-wider text-[#6E675F] mb-2">
-            1. Выберите базовую основу для построения по вашим меркам
+            1. Базовая основа (векторное ядро 1:1 в миллиметрах)
           </label>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {(
               [
-                ['straight_skirt', 'Прямая юбка'],
-                ['circle_skirt', 'Юбка-солнце'],
                 ['bodice_block', 'Основа лифа'],
                 ['sweatshirt_block', 'Базовый свитшот'],
+                ['straight_skirt', 'Прямая юбка'],
+                ['circle_skirt', 'Юбка-солнце'],
               ] as [BaseBlockType, string][]
             ).map(([key, label]) => (
               <button
@@ -238,130 +475,237 @@ export function BasePatternBuilder({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          <div>
-            <label className="block text-[11px] font-medium text-[#6E675F] mb-1">Рост (см)</label>
-            <input
-              type="number"
-              value={heightCm}
-              onChange={(e) =>
-                setMeasurements((m) => ({ ...m, heightCm: parseInt(e.target.value, 10) || 168 }))
-              }
-              className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-1.5 text-sm font-semibold"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-[#6E675F] mb-1">ОГ — Грудь (см)</label>
-            <input
-              type="number"
-              value={bustCm}
-              onChange={(e) =>
-                setMeasurements((m) => ({ ...m, bustCm: parseInt(e.target.value, 10) || 88 }))
-              }
-              className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-1.5 text-sm font-semibold"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-[#6E675F] mb-1">ОТ — Талия (см)</label>
-            <input
-              type="number"
-              value={waistCm}
-              onChange={(e) =>
-                setMeasurements((m) => ({ ...m, waistCm: parseInt(e.target.value, 10) || 70 }))
-              }
-              className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-1.5 text-sm font-semibold"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-[#6E675F] mb-1">ОБ — Бёдра (см)</label>
-            <input
-              type="number"
-              value={hipsCm}
-              onChange={(e) =>
-                setMeasurements((m) => ({ ...m, hipsCm: parseInt(e.target.value, 10) || 96 }))
-              }
-              className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-1.5 text-sm font-semibold"
-            />
-          </div>
-        </div>
+        {/* Node Editor: Neckline */}
+        {hasNeckline && (
+          <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#1F1D1B]">
+                Редактор узла: Горловина / Ворот
+              </span>
+              {built.necklineArcCm !== null && (
+                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-[#4B6B58]/15 text-[#2E4839]">
+                  Дуга: {built.necklineArcCm} см · Бейка: {(built.necklineArcCm * 0.8).toFixed(1)} см
+                </span>
+              )}
+            </div>
 
-        <div className="grid grid-cols-3 gap-2.5 pt-1">
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ['round', 'Круглый'],
+                  ['vneck', 'V-образный'],
+                  ['boat', 'Лодочка'],
+                ] as [NecklineType, string][]
+              ).map(([nt, lbl]) => (
+                <button
+                  key={nt}
+                  type="button"
+                  onClick={() => setNecklineType(nt)}
+                  className={`py-1.5 rounded-lg text-xs font-medium border transition ${
+                    necklineType === nt
+                      ? 'bg-[#1F1D1B] text-white border-[#1F1D1B]'
+                      : 'bg-white text-[#4A453F] border-[#DDD5C9]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <div className="flex justify-between mb-1">
+                  <span>Ширина горловины</span>
+                  <span className="font-mono font-bold text-[#C85A3F]">
+                    {neckWidthDeltaMm >= 0 ? `+${neckWidthDeltaMm}` : neckWidthDeltaMm} мм
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="-20"
+                  max="40"
+                  step="2"
+                  value={neckWidthDeltaMm}
+                  onChange={(e) => setNeckWidthDeltaMm(Number(e.target.value))}
+                  className="w-full accent-[#C85A3F]"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between mb-1">
+                  <span>Глубина горловины</span>
+                  <span className="font-mono font-bold text-[#4B6B58]">
+                    {neckDepthDeltaMm >= 0 ? `+${neckDepthDeltaMm}` : neckDepthDeltaMm} мм
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="-15"
+                  max="80"
+                  step="2"
+                  value={neckDepthDeltaMm}
+                  onChange={(e) => setNeckDepthDeltaMm(Number(e.target.value))}
+                  className="w-full accent-[#4B6B58]"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Independent Length, Sleeve & Seam Allowances */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div>
-            <label className="block text-[11px] font-medium text-[#6E675F] mb-1">Длина (см)</label>
+            <div className="flex justify-between mb-1">
+              <span className="font-medium text-[#4A453F]">Длина изделия</span>
+              <span className="font-mono font-bold text-[#1F1D1B]">
+                {lengthDeltaCm >= 0 ? `+${lengthDeltaCm}` : lengthDeltaCm} см
+              </span>
+            </div>
             <input
-              type="number"
-              value={lengthCm}
-              onChange={(e) => setLengthCm(Math.max(30, parseInt(e.target.value, 10) || 60))}
-              className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-1.5 text-sm font-semibold"
+              type="range"
+              min="-15"
+              max="25"
+              step="1"
+              value={lengthDeltaCm}
+              onChange={(e) => setLengthDeltaCm(Number(e.target.value))}
+              className="w-full accent-[#1F1D1B]"
             />
           </div>
+
+          {hasNeckline ? (
+            <div>
+              <div className="flex justify-between mb-1">
+                <span className="font-medium text-[#4A453F]">Длина рукава</span>
+                <span className="font-mono font-bold text-[#1F1D1B]">
+                  {sleeveDeltaCm >= 0 ? `+${sleeveDeltaCm}` : sleeveDeltaCm} см
+                </span>
+              </div>
+              <input
+                type="range"
+                min="-20"
+                max="15"
+                step="1"
+                value={sleeveDeltaCm}
+                onChange={(e) => setSleeveDeltaCm(Number(e.target.value))}
+                className="w-full accent-[#1F1D1B]"
+              />
+            </div>
+          ) : (
+            <div>
+              <div className="flex justify-between mb-1">
+                <span className="font-medium text-[#4A453F]">Свобода облегания</span>
+                <span className="font-mono font-bold text-[#1F1D1B]">+{easeCm} см</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="16"
+                step="1"
+                value={easeCm}
+                onChange={(e) => setEaseCm(Number(e.target.value))}
+                className="w-full accent-[#1F1D1B]"
+              />
+            </div>
+          )}
+
           <div>
-            <label className="block text-[11px] font-medium text-[#6E675F] mb-1">Свобода (см)</label>
-            <input
-              type="number"
-              value={easeCm}
-              onChange={(e) => setEaseCm(Math.max(0, parseInt(e.target.value, 10) || 0))}
-              className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-1.5 text-sm font-semibold"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-[#6E675F] mb-1">Припуск (мм)</label>
-            <select
-              value={allowanceMm}
-              onChange={(e) => setAllowanceMm(parseInt(e.target.value, 10))}
-              className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-2 py-1.5 text-sm font-semibold"
-            >
-              <option value={7}>7 мм (оверлок)</option>
-              <option value={10}>10 мм</option>
-              <option value={15}>15 мм (примерка)</option>
-            </select>
+            <label className="block font-medium text-[#4A453F] mb-1">Припуски (Clipper2)</label>
+            <div className="grid grid-cols-4 gap-1">
+              {[0, 7, 10, 15].map((mm) => (
+                <button
+                  key={mm}
+                  type="button"
+                  onClick={() => setAllowanceMm(mm)}
+                  className={`py-1.5 rounded-lg text-[11px] font-semibold border transition ${
+                    allowanceMm === mm
+                      ? 'bg-[#4B6B58] text-white border-[#4B6B58]'
+                      : 'bg-[#FAF8F5] text-[#4A453F] border-[#DDD5C9]'
+                  }`}
+                >
+                  {mm === 0 ? 'Нет' : `${mm}мм`}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Generated Blueprint + Numbers */}
+      {/* Preview + Export Bridge */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-6 bg-white border border-[#EAE4DC] rounded-2xl p-4 flex flex-col items-center justify-center">
+        <div className="lg:col-span-7 bg-white border border-[#EAE4DC] rounded-2xl p-4 flex items-center justify-center overflow-hidden">
           <div
-            className="w-full max-w-[360px]"
+            className="w-full max-h-[340px] flex items-center justify-center [&>svg]:max-h-[320px] [&>svg]:w-auto"
             dangerouslySetInnerHTML={{ __html: svgMarkup }}
           />
         </div>
 
-        <div className="lg:col-span-6 bg-white border border-[#EAE4DC] rounded-2xl p-4 space-y-3 flex flex-col justify-between">
-          <div className="space-y-2.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#C85A3F] uppercase">
-              <Ruler className="w-4 h-4" /> Расчёт построения
+        <div className="lg:col-span-5 bg-white border border-[#EAE4DC] rounded-2xl p-4 space-y-3 flex flex-col justify-between">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-[#C85A3F] uppercase">
+                <Ruler className="w-4 h-4" /> Расчёт 1:1 (мм)
+              </span>
+              <button
+                type="button"
+                onClick={() => setMeasurements(measurements)}
+                className="text-[11px] text-[#6E675F] underline"
+              >
+                Изменить мерки
+              </button>
             </div>
-            <h3 className="text-lg font-bold text-[#1F1D1B]">{calc.title}</h3>
+            <h3 className="text-base font-bold text-[#1F1D1B]">{built.title}</h3>
             <ul className="space-y-1.5 text-xs text-[#3F3A35] list-disc pl-4">
-              {calc.summary.map((line, i) => (
+              {built.summary.map((line, i) => (
                 <li key={i}>{line}</li>
               ))}
             </ul>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 pt-2">
-            <button
-              onClick={handleDownloadSvg}
-              className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#C85A3F] text-white text-xs font-medium hover:bg-[#B24D34] transition"
-            >
-              <Download className="w-4 h-4" />
-              Скачать чертёж SVG
-            </button>
-            <button
-              onClick={() =>
-                onSaveToProjects(
-                  calc.title,
-                  calc.summary.join('\n'),
-                  `ОГ ${bustCm} / ОТ ${waistCm} / ОБ ${hipsCm} · рост ${heightCm}`
-                )
-              }
-              className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
-            >
-              <Scissors className="w-4 h-4" />
-              Взять в проекты
-            </button>
+          <div className="space-y-2 pt-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => handleExportToProjectorOrA4(false)}
+                className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#C85A3F] text-white text-xs font-medium hover:bg-[#B24D34] disabled:opacity-60 transition"
+              >
+                <Projector className="w-4 h-4" />
+                В Проектор 1:1
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => handleExportToProjectorOrA4(true)}
+                className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#4B6B58] text-white text-xs font-medium hover:bg-[#3C5848] disabled:opacity-60 transition"
+              >
+                <Printer className="w-4 h-4" />
+                Нарезать на A4
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadSvg}
+                className="inline-flex items-center justify-center gap-1.5 py-2 rounded-xl border border-[#DDD5C9] text-[#1F1D1B] text-xs font-medium hover:border-[#C85A3F] transition"
+              >
+                <Download className="w-3.5 h-3.5" />
+                SVG (1:1 мм)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onSaveToProjects(
+                    built.title,
+                    built.summary.join('\n'),
+                    `ОГ ${bustCm} / ОТ ${waistCm} / ОБ ${hipsCm} · рост ${heightCm}`
+                  )
+                }
+                className="inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+                В Проекты
+              </button>
+            </div>
           </div>
         </div>
       </div>

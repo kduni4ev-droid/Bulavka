@@ -6,7 +6,7 @@
 
 **Швейный ассистент полного цикла для Android и Web — работает 100% оффлайн**
 
-[![Версия](https://img.shields.io/badge/версия-v1.0.0-C85A3F?style=for-the-badge)](releases/version.json)
+[![Версия](https://img.shields.io/badge/версия-v1.2.0-C85A3F?style=for-the-badge)](releases/version.json)
 [![Android](https://img.shields.io/badge/Android-APK-4B6B58?style=for-the-badge&logo=android&logoColor=white)](https://raw.githubusercontent.com/kduni4ev-droid/Bulavka/main/releases/Bulavka.apk)
 [![Выкройки](https://img.shields.io/badge/выкроек%20в%20базе-2520-1F1D1B?style=for-the-badge)](releases/patterns.json)
 [![Оффлайн](https://img.shields.io/badge/режим-100%25%20Оффлайн-6E675F?style=for-the-badge)](#возможности)
@@ -16,7 +16,7 @@
 ### 📥 Скачать приложение на Android
 
 <a href="https://raw.githubusercontent.com/kduni4ev-droid/Bulavka/main/releases/Bulavka.apk">
-  <img src="https://img.shields.io/badge/СКАЧАТЬ_BULAVKA.APK_(v1.0.0)-C85A3F?style=for-the-badge&logo=android&logoColor=white" alt="Скачать Bulavka.apk" height="44" />
+  <img src="https://img.shields.io/badge/СКАЧАТЬ_BULAVKA.APK_(v1.2.0)-C85A3F?style=for-the-badge&logo=android&logoColor=white" alt="Скачать Bulavka.apk" height="44" />
 </a>
 
 <sub>Прямая ссылка на подписанный релизный APK · Обновления приходят автоматически прямо внутри приложения</sub>

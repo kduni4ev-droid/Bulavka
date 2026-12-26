@@ -26,6 +26,7 @@ import {
 } from '../services/patternCatalog';
 import { AppUpdater } from '../services/updater';
 import { savePdfToStore } from '../services/pdfStore';
+import { getFitRiskAssessment } from '../utils/fitRisk';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import type {
   FabricGroup,
@@ -683,6 +684,9 @@ export function CatalogView({
         <BasePatternBuilder
           measurements={fallbackMeasurements}
           setMeasurements={() => onGoToSettings()}
+          onOpenPdfInProjector={(name, bytes, openPrint) =>
+            onOpenPdfInProjector(name, bytes, openPrint, 100, 100)
+          }
           onSaveToProjects={(title, summary, sizeLabel) => {
             onAdoptPatternToProject(
               {
@@ -865,9 +869,9 @@ export function CatalogView({
                       className="w-full accent-[#4B6B58]"
                     />
                   </div>
-                  <p className="text-[11px] text-[#6E675F]">
-                    Эти коэффициенты применяются напрямую к PDF-выкройке в Проекторе и при нарезке на бумагу A4 (1:1).
-                  </p>
+                  <div className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${getFitRiskAssessment(fitScaleX, fitScaleY).classes}`}>
+                    {getFitRiskAssessment(fitScaleX, fitScaleY).label}
+                  </div>
                 </div>
               </div>
 

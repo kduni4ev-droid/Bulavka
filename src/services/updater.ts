@@ -3,9 +3,21 @@ import type { PluginListenerHandle } from '@capacitor/core';
 
 export const GITHUB_OWNER = 'kduni4ev-droid';
 export const GITHUB_REPO = 'Bulavka';
-export const WEB_APP_VERSION = '1.0.0';
+export const WEB_APP_VERSION = '1.2.0';
 
 const RAW_BASE = `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/main/releases`;
+const JSDELIVR_BASE = `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/releases`;
+
+export async function fetchWithMirror(path: string): Promise<Response> {
+  const ts = Date.now();
+  try {
+    const res = await fetch(`${RAW_BASE}/${path}?t=${ts}`, { cache: 'no-store' });
+    if (res.ok || res.status === 404) return res;
+  } catch {
+    // Fallback to jsDelivr CDN mirror
+  }
+  return fetch(`${JSDELIVR_BASE}/${path}?t=${ts}`, { cache: 'no-store' });
+}
 
 interface AppUpdaterPluginInterface {
   getVersion(): Promise<{ versionName: string; versionCode: number }>;
@@ -83,9 +95,7 @@ export async function getCurrentAppVersion(): Promise<string> {
 
 export async function checkForUpdates(): Promise<ReleaseInfo> {
   const currentVersion = await getCurrentAppVersion();
-  const manifestUrl = `${RAW_BASE}/version.json?t=${Date.now()}`;
-
-  const response = await fetch(manifestUrl, { cache: 'no-store' });
+  const response = await fetchWithMirror('version.json');
 
   if (response.status === 404) {
     return {

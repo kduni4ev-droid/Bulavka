@@ -17,9 +17,18 @@ import {
   FileText,
   Printer,
   RefreshCw,
+  Lock,
+  Unlock,
+  Sun,
+  Layers,
+  Bookmark,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import { computeA4TilingPlan, generateA4TiledPdf, type TilingPlan } from '../services/pdfTiler';
 import { AppUpdater } from '../services/updater';
+import { useLocalStorage } from '../hooks/useLocalStorage';
+import { getFitRiskAssessment } from '../utils/fitRisk';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
@@ -27,6 +36,18 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 ).toString();
 
 const MAX_CANVAS_PX = 3200;
+
+interface CalibrationPreset {
+  id: string;
+  name: string;
+  scalePercent: number;
+}
+
+interface OcgLayerItem {
+  id: string;
+  name: string;
+  visible: boolean;
+}
 
 interface ProjectorViewProps {
   externalPdf?: {
@@ -51,7 +72,32 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
 
-  // A4 Print Tiling & Independent X/Y fit state
+  // Projector controls
+  const [scalePercent, setScalePercent] = useState<number>(100);
+  const [rotation, setRotation] = useState<number>(0);
+  const [mirrored, setMirrored] = useState<boolean>(false);
+  const [inverted, setInverted] = useState<boolean>(false);
+  const [lineContrast, setLineContrast] = useState<number>(150); // 100-300% for dark fabrics
+  const [showGrid, setShowGrid] = useState<boolean>(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [scaleLocked, setScaleLocked] = useState<boolean>(false);
+  const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+
+  // OCG Layers (PDF Sizes)
+  const [ocgLayers, setOcgLayers] = useState<OcgLayerItem[]>([]);
+  const [showLayersPanel, setShowLayersPanel] = useState<boolean>(false);
+  const [ocgRevision, setOcgRevision] = useState<number>(0);
+
+  // Calibration presets
+  const [presets, setPresets] = useLocalStorage<CalibrationPreset[]>(
+    'bulavka_projector_presets_v1',
+    []
+  );
+  const [showPresetsPanel, setShowPresetsPanel] = useState<boolean>(false);
+  const [newPresetName, setNewPresetName] = useState<string>('');
+
+  // A4 Print Tiling & X/Y fit
   const [showPrintPanel, setShowPrintPanel] = useState<boolean>(false);
   const [printMarginMm, setPrintMarginMm] = useState<number>(10);
   const [fitScaleX, setFitScaleX] = useState<number>(100);
@@ -62,23 +108,45 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
   const [printProgress, setPrintProgress] = useState<string>('');
   const [printResultMsg, setPrintResultMsg] = useState<string>('');
 
-  // Transform state (base CSS scale is applied via GPU transform, NOT PDF re-render!)
-  const [scalePercent, setScalePercent] = useState<number>(100);
-  const [rotation, setRotation] = useState<number>(0);
-  const [mirrored, setMirrored] = useState<boolean>(false);
-  const [inverted, setInverted] = useState<boolean>(false);
-  const [showGrid, setShowGrid] = useState<boolean>(false);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-
-  // Base render ratio stored so CSS scale matches real 100% size accurately
   const baseRenderFactorRef = useRef<number>(1);
-
-  // Mutable pan/zoom refs for 60fps zero-rerender gestures
   const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const scaleRef = useRef<number>(100);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; scale: number } | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
+
+  // WakeLock helper (keeps screen awake during projection)
+  const toggleWakeLock = useCallback(async () => {
+    if (wakeLockActive) {
+      try {
+        await wakeLockRef.current?.release();
+      } catch {
+        // ignore
+      }
+      wakeLockRef.current = null;
+      setWakeLockActive(false);
+      return;
+    }
+    try {
+      const nav = navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      };
+      if (nav.wakeLock) {
+        wakeLockRef.current = await nav.wakeLock.request('screen');
+        setWakeLockActive(true);
+      } else {
+        setWakeLockActive(true); // UI state fallback
+      }
+    } catch {
+      setWakeLockActive(false);
+    }
+  }, [wakeLockActive]);
+
+  useEffect(() => {
+    return () => {
+      wakeLockRef.current?.release().catch(() => {});
+    };
+  }, []);
 
   const applyGpuTransform = useCallback(
     (sPercent: number, rot: number, mir: boolean, sxPct = fitScaleX, syPct = fitScaleY) => {
@@ -99,7 +167,70 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
     applyGpuTransform(scalePercent, rotation, mirrored, fitScaleX, fitScaleY);
   }, [scalePercent, rotation, mirrored, fitScaleX, fitScaleY, applyGpuTransform]);
 
-  // Render PDF page OR calibration sheet ONLY when page/document changes (NOT on zoom/pan/rotate!)
+  // Build OptionalContentConfigPromise reflecting user's toggled OCG layers
+  const buildOcgConfigPromise = useCallback(async () => {
+    if (!pdfDoc) return undefined;
+    const cfg = await pdfDoc.getOptionalContentConfig();
+    if (!cfg) return undefined;
+    for (const layer of ocgLayers) {
+      cfg.setVisibility(layer.id, layer.visible);
+    }
+    return cfg;
+  }, [pdfDoc, ocgLayers]);
+
+  // Extract OCG layers when a new PDF is loaded
+  useEffect(() => {
+    if (!pdfDoc) {
+      setOcgLayers([]);
+      return;
+    }
+    let cancelled = false;
+    pdfDoc
+      .getOptionalContentConfig()
+      .then((cfg) => {
+        if (cancelled || !cfg) {
+          if (!cancelled) setOcgLayers([]);
+          return;
+        }
+        const cfgAny = cfg as unknown as {
+          getGroups?: () => Record<string, { name?: string; visible?: boolean }> | null;
+          getOrder?: () => (string | { name?: string })[] | null;
+          getGroup?: (id: string) => { name?: string; visible?: boolean } | null;
+        };
+        const groupsMap = cfgAny.getGroups?.();
+        let list: OcgLayerItem[] = [];
+        if (groupsMap) {
+          list = Object.entries(groupsMap).map(([id, g]) => ({
+            id,
+            name: g?.name || `Слой ${id}`,
+            visible: g?.visible !== false,
+          }));
+        } else if (cfgAny.getOrder && cfgAny.getGroup) {
+          const order = cfgAny.getOrder() || [];
+          for (const entry of order) {
+            if (typeof entry === 'string') {
+              const g = cfgAny.getGroup(entry);
+              if (g) {
+                list.push({
+                  id: entry,
+                  name: g.name || `Слой ${entry}`,
+                  visible: g.visible !== false,
+                });
+              }
+            }
+          }
+        }
+        setOcgLayers(list);
+      })
+      .catch(() => {
+        if (!cancelled) setOcgLayers([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc]);
+
+  // Render PDF page OR calibration sheet (re-renders only on doc/page/OCG change!)
   useEffect(() => {
     let cancelled = false;
 
@@ -156,7 +287,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         ctx.fillStyle = '#555555';
         ctx.fillText('Приложите линейку и подгоните масштаб (%)', sqX + 20, sqY + Math.round(pxPerCm * 7.3));
 
-        applyGpuTransform(scaleRef.current, rotation, mirrored);
+        applyGpuTransform(scaleRef.current, rotation, mirrored, fitScaleX, fitScaleY);
         return;
       }
 
@@ -167,7 +298,6 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         const page = await pdfDoc.getPage(pageNum);
         if (cancelled) return;
 
-        // 96/72 = 1.3333 is 100% physical CSS size; render at up to 2x for crisp zoom, capped to prevent mobile OOM
         const rawVp = page.getViewport({ scale: 1 });
         setTilingPlan(computeA4TilingPlan(rawVp.width, rawVp.height, printMarginMm, fitScaleX, fitScaleY));
 
@@ -183,14 +313,19 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+        const ocgPromise = ocgLayers.length > 0 ? buildOcgConfigPromise() : undefined;
+
         await page.render({
           canvasContext: ctx,
           viewport,
           canvas,
+          optionalContentConfigPromise: ocgPromise as ReturnType<
+            pdfjsLib.PDFDocumentProxy['getOptionalContentConfig']
+          >,
         }).promise;
 
         if (!cancelled) {
-          applyGpuTransform(scaleRef.current, rotation, mirrored);
+          applyGpuTransform(scaleRef.current, rotation, mirrored, fitScaleX, fitScaleY);
         }
       } catch (err) {
         if (!cancelled) {
@@ -206,7 +341,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, pageNum, showCalibration, applyGpuTransform]);
+  }, [pdfDoc, pageNum, showCalibration, ocgRevision, applyGpuTransform]);
 
   useEffect(() => {
     if (!externalPdf) return;
@@ -214,7 +349,6 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
     setError('');
     setLoading(true);
     setShowCalibration(false);
-    // Copy buffer because pdf.js transfers/detaches Uint8Array
     const copy = new Uint8Array(externalPdf.bytes);
     pdfjsLib
       .getDocument({ data: copy })
@@ -256,6 +390,12 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
     setPrintResultMsg('');
     setError('');
     try {
+      const ocgPromise =
+        ocgLayers.length > 0
+          ? (buildOcgConfigPromise() as ReturnType<
+              pdfjsLib.PDFDocumentProxy['getOptionalContentConfig']
+            >)
+          : undefined;
       const { bytes, pagesWritten, skippedPages } = await generateA4TiledPdf({
         pdfDoc,
         pageNum,
@@ -263,6 +403,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         scaleXPercent: fitScaleX,
         scaleYPercent: fitScaleY,
         skipBlankPages,
+        optionalContentConfigPromise: ocgPromise,
         onProgress: (cur, tot) => setPrintProgress(`Нарезка листа ${cur} из ${tot}…`),
       });
 
@@ -287,7 +428,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
       }
 
       setPrintResultMsg(
-        `Готово! Собрано ${pagesWritten} листов A4 (пропущено пустых: ${skippedPages}). Масштаб 100%, контрольный квадрат 5×5 см на 1-м листе.`
+        `Готово! Собрано ${pagesWritten} стр. (1-я стр. — карта склейки A1/A2/B1…, пропущено пустых: ${skippedPages}).`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка нарезки PDF на A4');
@@ -341,7 +482,6 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
     }
   };
 
-  // Multi-touch pinch-to-zoom + 60fps direct-DOM pan
   const onPointerDown = (e: React.PointerEvent) => {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -354,7 +494,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         origY: panRef.current.y,
       };
       pinchStartRef.current = null;
-    } else if (pointersRef.current.size === 2) {
+    } else if (pointersRef.current.size === 2 && !scaleLocked) {
       const pts = Array.from(pointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       pinchStartRef.current = { dist: Math.max(1, dist), scale: scaleRef.current };
@@ -366,7 +506,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
     if (!pointersRef.current.has(e.pointerId)) return;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    if (pointersRef.current.size === 2 && pinchStartRef.current) {
+    if (pointersRef.current.size === 2 && pinchStartRef.current && !scaleLocked) {
       const pts = Array.from(pointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       const nextScale = Math.max(
@@ -396,28 +536,39 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
   };
 
   const onWheel = (e: React.WheelEvent) => {
-    if (!pdfDoc && !showCalibration) return;
+    if ((!pdfDoc && !showCalibration) || scaleLocked) return;
     e.preventDefault();
     const delta = e.deltaY < 0 ? 5 : -5;
     setScalePercent((s) => Math.max(20, Math.min(400, Number((s + delta).toFixed(1)))));
   };
 
+  const savePreset = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPresetName.trim()) return;
+    setPresets((prev) => [
+      ...prev,
+      { id: `pr-${Date.now()}`, name: newPresetName.trim(), scalePercent },
+    ]);
+    setNewPresetName('');
+  };
+
   const hasContent = Boolean(pdfDoc || showCalibration);
+  const risk = getFitRiskAssessment(fitScaleX, fitScaleY);
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-[#1F1D1B]">
-            Режим Проектора PDF
+            Проектор PDF и Печать A4
           </h1>
           <p className="text-sm text-[#6E675F]">
-            Плавное масштабирование (жест двумя пальцами), калибровка по линейке и инверсия для тёмных тканей
+            Слои размеров OCG, блокировка калибровки, WakeLock и нарезка A4 с картой склейки
           </p>
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C85A3F] text-white text-sm font-medium hover:bg-[#B24D34] cursor-pointer transition">
+          <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#C85A3F] text-white text-xs sm:text-sm font-medium hover:bg-[#B24D34] cursor-pointer transition">
             <Upload className="w-4 h-4" />
             Открыть PDF
             <input
@@ -427,26 +578,52 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
               className="hidden"
             />
           </label>
+
           <button
             onClick={() => {
               setShowCalibration((v) => !v);
               panRef.current = { x: 0, y: 0 };
-              setScalePercent(100);
             }}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-sm font-medium transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-medium transition ${
               showCalibration
                 ? 'bg-[#1F1D1B] text-white border-[#1F1D1B]'
                 : 'bg-white border-[#EAE4DC] text-[#4A453F] hover:border-[#C85A3F]'
             }`}
           >
             <Crosshair className="w-4 h-4" />
-            {showCalibration ? 'Скрыть сетку' : 'Калибровка'}
+            Калибровка
           </button>
+
+          <button
+            onClick={() => setShowPresetsPanel((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-medium transition ${
+              showPresetsPanel
+                ? 'bg-[#1F1D1B] text-white border-[#1F1D1B]'
+                : 'bg-white border-[#EAE4DC] text-[#4A453F] hover:border-[#C85A3F]'
+            }`}
+          >
+            <Bookmark className="w-4 h-4" />
+            Пресеты ({presets.length})
+          </button>
+
+          {ocgLayers.length > 0 && (
+            <button
+              onClick={() => setShowLayersPanel((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-medium transition ${
+                showLayersPanel
+                  ? 'bg-[#C85A3F] text-white border-[#C85A3F]'
+                  : 'bg-white border-[#EAE4DC] text-[#1F1D1B] hover:border-[#C85A3F]'
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              Слои ({ocgLayers.length})
+            </button>
+          )}
 
           {pdfDoc && (
             <button
               onClick={() => setShowPrintPanel((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-sm font-medium transition ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-medium transition ${
                 showPrintPanel
                   ? 'bg-[#4B6B58] text-white border-[#4B6B58]'
                   : 'bg-white border-[#EAE4DC] text-[#1F1D1B] hover:border-[#4B6B58]'
@@ -459,19 +636,111 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         </div>
       </div>
 
+      {/* Calibration Presets Panel */}
+      {showPresetsPanel && (
+        <div className="bg-white border border-[#EAE4DC] rounded-2xl p-4 space-y-3">
+          <div className="text-xs font-bold text-[#1F1D1B]">
+            Пресеты калибровки проектора (текущий масштаб: {scalePercent}%)
+          </div>
+          <form onSubmit={savePreset} className="flex gap-2">
+            <input
+              value={newPresetName}
+              onChange={(e) => setNewPresetName(e.target.value)}
+              placeholder="Название (напр.: Потолок, Стол, Планшет)"
+              className="flex-1 rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-1.5 text-xs"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium"
+            >
+              <Plus className="w-3.5 h-3.5" /> Сохранить
+            </button>
+          </form>
+          {presets.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {presets.map((pr) => (
+                <div
+                  key={pr.id}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] text-xs"
+                >
+                  <button
+                    onClick={() => setScalePercent(pr.scalePercent)}
+                    className="font-semibold text-[#1F1D1B] hover:text-[#C85A3F]"
+                  >
+                    {pr.name} ({pr.scalePercent}%)
+                  </button>
+                  <button
+                    onClick={() => setPresets((prev) => prev.filter((x) => x.id !== pr.id))}
+                    className="text-[#9A9288] hover:text-rose-600"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* PDF OCG Layers Panel */}
+      {showLayersPanel && ocgLayers.length > 0 && (
+        <div className="bg-white border border-[#C85A3F]/30 rounded-2xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-[#1F1D1B]">
+              Слои PDF (размеры) — скрытые слои не попадут и в печать A4
+            </span>
+            <button
+              onClick={() => {
+                const allVis = ocgLayers.every((l) => l.visible);
+                setOcgLayers((prev) => prev.map((l) => ({ ...l, visible: !allVis })));
+                setOcgRevision((r) => r + 1);
+              }}
+              className="text-xs text-[#C85A3F] font-medium hover:underline"
+            >
+              Переключить все
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {ocgLayers.map((layer) => (
+              <label
+                key={layer.id}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs cursor-pointer transition ${
+                  layer.visible
+                    ? 'bg-[#4B6B58]/10 border-[#4B6B58]/40 text-[#1F1D1B] font-medium'
+                    : 'bg-[#FAF8F5] border-[#EAE4DC] text-[#9A9288] line-through'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={layer.visible}
+                  onChange={() => {
+                    setOcgLayers((prev) =>
+                      prev.map((x) => (x.id === layer.id ? { ...x, visible: !x.visible } : x))
+                    );
+                    setOcgRevision((r) => r + 1);
+                  }}
+                  className="accent-[#4B6B58]"
+                />
+                {layer.name}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* A4 Tiling & Print Panel */}
       {showPrintPanel && pdfDoc && tilingPlan && (
         <div className="bg-white border border-[#4B6B58]/35 rounded-2xl p-4 space-y-3 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold text-[#1F1D1B]">
-                Раскладка и нарезка выкройки для печати на бумаге A4 (1:1)
-              </h2>
-              <p className="text-xs text-[#6E675F]">
-                Размер листа выкройки: <strong>{tilingPlan.pageWidthMm} × {tilingPlan.pageHeightMm} мм</strong> → сетка{' '}
-                <strong className="text-[#4B6B58]">{tilingPlan.cols} × {tilingPlan.rows} ({tilingPlan.totalTiles} листов A4)</strong>
-              </p>
-            </div>
+          <div>
+            <h2 className="text-sm font-bold text-[#1F1D1B]">
+              Раскладка и нарезка выкройки для печати на бумаге A4 (1:1)
+            </h2>
+            <p className="text-xs text-[#6E675F]">
+              Размер листа: <strong>{tilingPlan.pageWidthMm} × {tilingPlan.pageHeightMm} мм</strong> → сетка{' '}
+              <strong className="text-[#4B6B58]">
+                {tilingPlan.cols} × {tilingPlan.rows} ({tilingPlan.totalTiles} листов A4 + карта склейки)
+              </strong>
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-[#FAF8F5] rounded-xl p-3 border border-[#EAE4DC]">
@@ -507,6 +776,11 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
             </div>
           </div>
 
+          {/* Color-coded Fit Risk Indicator */}
+          <div className={`rounded-xl border px-3 py-2 text-xs font-medium ${risk.classes}`}>
+            {risk.label}
+          </div>
+
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <label className="flex items-center gap-1.5">
               <span className="text-[#6E675F] font-medium">Поля принтера:</span>
@@ -517,7 +791,6 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
               >
                 <option value={5}>5 мм</option>
                 <option value={10}>10 мм (реком.)</option>
-                <option value={15}>15 мм</option>
               </select>
             </label>
 
@@ -528,7 +801,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
                 onChange={(e) => setSkipBlankPages(e.target.checked)}
                 className="accent-[#4B6B58] w-4 h-4"
               />
-              Экономия бумаги (пропускать пустые листы)
+              Пропускать пустые листы
             </label>
           </div>
 
@@ -546,7 +819,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
             ) : (
               <>
                 <Printer className="w-4 h-4" />
-                Собрать PDF A4 для печати (с рамками склейки и квадратом 5×5 см)
+                Собрать PDF A4 (карта склейки + A1/A2 + квадрат 5×5 см)
               </>
             )}
           </button>
@@ -569,17 +842,15 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
       <div
         ref={containerRef}
         className={`rounded-2xl border border-[#EAE4DC] overflow-hidden flex flex-col ${
-          isFullscreen ? 'fixed inset-0 z-50 rounded-none border-none' : 'h-[68vh] min-h-[440px]'
+          isFullscreen ? 'fixed inset-0 z-50 rounded-none border-none' : 'h-[66vh] min-h-[420px]'
         } ${inverted ? 'bg-black' : 'bg-[#EFEAE2]'}`}
       >
         {/* Toolbar */}
         <div className="bg-[#1F1D1B] text-white px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs z-10">
           <div className="flex items-center gap-2 min-w-0">
             <FileText className="w-4 h-4 text-[#E68A72] shrink-0" />
-            <span className="truncate max-w-[150px] sm:max-w-[240px] font-medium">
-              {showCalibration
-                ? 'Калибровка 10×10 см'
-                : fileName || 'Файл не выбран'}
+            <span className="truncate max-w-[130px] sm:max-w-[200px] font-medium">
+              {showCalibration ? 'Калибровка 10×10 см' : fileName || 'Файл не выбран'}
             </span>
             {pdfDoc && !showCalibration && numPages > 1 && (
               <div className="flex items-center gap-1 bg-white/10 rounded-lg px-1.5 py-0.5">
@@ -607,8 +878,9 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="flex items-center gap-1 bg-white/10 rounded-lg px-2 py-1">
               <button
+                disabled={scaleLocked}
                 onClick={() => setScalePercent((s) => Math.max(20, Number((s - 1).toFixed(1))))}
-                className="p-0.5 hover:text-[#E68A72]"
+                className="p-0.5 hover:text-[#E68A72] disabled:opacity-30"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
@@ -617,31 +889,65 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
                 step="0.5"
                 min="20"
                 max="400"
+                disabled={scaleLocked}
                 value={scalePercent}
                 onChange={(e) =>
                   setScalePercent(Math.max(20, Math.min(400, Number(e.target.value) || 100)))
                 }
-                className="w-14 bg-transparent text-center font-mono font-semibold focus:outline-none"
+                className="w-12 bg-transparent text-center font-mono font-semibold focus:outline-none disabled:opacity-50"
               />
               <span className="text-white/60">%</span>
               <button
+                disabled={scaleLocked}
                 onClick={() => setScalePercent((s) => Math.min(400, Number((s + 1).toFixed(1))))}
-                className="p-0.5 hover:text-[#E68A72]"
+                className="p-0.5 hover:text-[#E68A72] disabled:opacity-30"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
             </div>
 
             <button
+              onClick={() => setScaleLocked((v) => !v)}
+              className={`p-1.5 rounded-lg transition ${
+                scaleLocked ? 'bg-amber-500 text-black' : 'bg-white/10 hover:bg-white/20'
+              }`}
+              title={scaleLocked ? 'Масштаб заблокирован' : 'Заблокировать масштаб/калибровку'}
+            >
+              {scaleLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+            </button>
+
+            <button
+              onClick={toggleWakeLock}
+              className={`p-1.5 rounded-lg transition ${
+                wakeLockActive ? 'bg-amber-400 text-black' : 'bg-white/10 hover:bg-white/20'
+              }`}
+              title="Не выключать экран (WakeLock)"
+            >
+              <Sun className="w-3.5 h-3.5" />
+            </button>
+
+            <button
               onClick={() => setInverted((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg transition ${
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg transition ${
                 inverted ? 'bg-[#C85A3F] text-white' : 'bg-white/10 hover:bg-white/20'
               }`}
-              title="Инверсия (белые линии на чёрном)"
+              title="Инверсия (для тёмных тканей)"
             >
               <Contrast className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Инверсия</span>
             </button>
+
+            {inverted && (
+              <input
+                type="range"
+                min="100"
+                max="300"
+                step="10"
+                value={lineContrast}
+                onChange={(e) => setLineContrast(Number(e.target.value))}
+                className="w-16 accent-[#C85A3F]"
+                title={`Контраст линий: ${lineContrast}%`}
+              />
+            )}
 
             <button
               onClick={() => setRotation((r) => (r + 90) % 360)}
@@ -669,16 +975,6 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
               title="Сетка 5 см"
             >
               <Grid className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              onClick={() => {
-                panRef.current = { x: 0, y: 0 };
-                applyGpuTransform(scaleRef.current, rotation, mirrored);
-              }}
-              className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 transition"
-            >
-              Центр
             </button>
 
             <button
@@ -713,7 +1009,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
               </div>
               <div className="font-bold text-base text-[#1F1D1B]">Загрузите PDF-выкройку</div>
               <p className="text-xs text-[#6E675F]">
-                Откройте любой скачанный файл A0 или A4. Можно двигать одним пальцем и масштабировать двумя пальцами без задержек.
+                Поддерживаются слои размеров (OCG), блокировка масштаба, удержание экрана и нарезка на A4 с картой склейки.
               </p>
             </div>
           )}
@@ -735,7 +1031,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
             style={{
               display: hasContent ? 'block' : 'none',
               willChange: 'transform',
-              filter: inverted ? 'invert(1) contrast(1.4)' : 'none',
+              filter: inverted ? `invert(1) contrast(${lineContrast}%)` : 'none',
             }}
             className="shadow-lg origin-center"
           >

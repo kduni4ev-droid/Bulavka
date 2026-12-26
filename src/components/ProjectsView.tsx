@@ -14,12 +14,16 @@ import {
 } from 'lucide-react';
 import { GLOSSARY_TERMS, PROJECT_TEMPLATES } from '../data/glossary';
 import { loadPdfFromStore, savePdfToStore } from '../services/pdfStore';
-import type { SewingProject, StashItem } from '../types';
+import { getFitRiskAssessment } from '../utils/fitRisk';
+import type { SewingProject, StashItem, UserMachine } from '../types';
 
 interface ProjectsViewProps {
   projects: SewingProject[];
   setProjects: React.Dispatch<React.SetStateAction<SewingProject[]>>;
   stash: StashItem[];
+  setStash: React.Dispatch<React.SetStateAction<StashItem[]>>;
+  garage: UserMachine[];
+  onLogNeedleHours: (hours: number) => void;
   onOpenPdfInProjector: (
     name: string,
     bytes: Uint8Array,
@@ -33,6 +37,9 @@ export function ProjectsView({
   projects,
   setProjects,
   stash,
+  setStash,
+  garage,
+  onLogNeedleHours,
   onOpenPdfInProjector,
 }: ProjectsViewProps) {
   const [showNew, setShowNew] = useState(false);
@@ -45,6 +52,8 @@ export function ProjectsView({
   const [sizeLabel, setSizeLabel] = useState('44 / рост 168');
   const [stashItemId, setStashItemId] = useState<string>('');
   const [newStepText, setNewStepText] = useState('');
+  const [needlePromptProjectId, setNeedlePromptProjectId] = useState<string | null>(null);
+  const [scrapNotice, setScrapNotice] = useState<string>('');
 
   const activeProject = projects.find((p) => p.id === selectedId) || projects[0] || null;
 
@@ -75,9 +84,53 @@ export function ProjectsView({
         if (p.id !== projectId) return p;
         const steps = p.steps.map((s) => (s.id === stepId ? { ...s, done: !s.done } : s));
         const allDone = steps.length > 0 && steps.every((s) => s.done);
+        if (allDone && p.status !== 'done' && garage.length > 0) {
+          setNeedlePromptProjectId(projectId);
+        }
         return { ...p, steps, status: allDone ? 'done' : 'in_progress' };
       })
     );
+  };
+
+  const updateProjectField = <K extends keyof SewingProject>(
+    projectId: string,
+    field: K,
+    value: SewingProject[K]
+  ) => {
+    setProjects((prev) =>
+      prev.map((p) => (p.id === projectId ? { ...p, [field]: value } : p))
+    );
+  };
+
+  const handleDeductFromStash = (project: SewingProject) => {
+    if (!project.stashItemId) return;
+    const used = Math.max(0.1, project.usedMeters || 1);
+    const target = stash.find((s) => s.id === project.stashItemId);
+    if (!target) return;
+    const remaining = Math.max(0, Number((target.meters - used).toFixed(2)));
+    const becomesScrap = remaining > 0 && remaining <= 0.5;
+
+    setStash((prev) =>
+      prev.map((s) =>
+        s.id === target.id
+          ? {
+              ...s,
+              meters: remaining,
+              isScrap: becomesScrap ? true : s.isScrap,
+              status: remaining === 0 ? 'used' : s.status,
+            }
+          : s
+      )
+    );
+    updateProjectField(project.id, 'fabricDeducted', true);
+    if (becomesScrap) {
+      setScrapNotice(
+        `Списано ${used} м. Остаток ${remaining} м (≤ 0.5 м) автоматически переведён в категорию «Лоскут»!`
+      );
+    } else {
+      setScrapNotice(`Списано ${used} м со склада. Остаток: ${remaining} м.`);
+    }
+    setTimeout(() => setScrapNotice(''), 5000);
   };
 
   const addCustomStep = (projectId: string) => {
@@ -385,6 +438,21 @@ export function ProjectsView({
                         className="w-full accent-[#4B6B58]"
                       />
                     </div>
+                    <div
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${
+                        getFitRiskAssessment(
+                          activeProject.fitScaleX || 100,
+                          activeProject.fitScaleY || 100
+                        ).classes
+                      }`}
+                    >
+                      {
+                        getFitRiskAssessment(
+                          activeProject.fitScaleX || 100,
+                          activeProject.fitScaleY || 100
+                        ).label
+                      }
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -463,6 +531,126 @@ export function ProjectsView({
                 >
                   Добавить
                 </button>
+              </div>
+
+              {/* Auto needle-hours prompt when project completed */}
+              {needlePromptProjectId === activeProject.id && garage.length > 0 && (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-950 space-y-2">
+                  <div className="font-bold">
+                    Проект готов! Списать часы ресурса иглы с вашей машинки?
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ['Футболка +1.5ч', 1.5],
+                        ['Худи +2.5ч', 2.5],
+                        ['Брюки +3ч', 3],
+                        ['Пальто +6ч', 6],
+                      ] as [string, number][]
+                    ).map(([lbl, hrs]) => (
+                      <button
+                        key={lbl}
+                        onClick={() => {
+                          onLogNeedleHours(hrs);
+                          setNeedlePromptProjectId(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 font-semibold hover:bg-amber-100"
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                    <button
+                      onClick={() => setNeedlePromptProjectId(null)}
+                      className="px-2.5 py-1 rounded-lg text-amber-800 hover:underline"
+                    >
+                      Пропустить
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Stash deduction + Project Cost Calculator */}
+              <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-3.5 space-y-3">
+                <div className="text-xs font-bold text-[#1F1D1B]">
+                  Расход ткани и себестоимость проекта
+                </div>
+
+                {activeProject.stashItemId && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-[#6E675F]">Потрачено (м):</span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.1"
+                      value={activeProject.usedMeters ?? 1.5}
+                      onChange={(e) =>
+                        updateProjectField(
+                          activeProject.id,
+                          'usedMeters',
+                          parseFloat(e.target.value) || 0
+                        )
+                      }
+                      className="w-20 rounded-lg border border-[#DDD5C9] bg-white px-2 py-1 font-semibold"
+                    />
+                    <button
+                      type="button"
+                      disabled={activeProject.fabricDeducted}
+                      onClick={() => handleDeductFromStash(activeProject)}
+                      className="px-3 py-1.5 rounded-lg bg-[#4B6B58] text-white font-medium disabled:opacity-50 hover:bg-[#3C5848] transition"
+                    >
+                      {activeProject.fabricDeducted ? 'Списано со склада ✓' : 'Списать со склада'}
+                    </button>
+                  </div>
+                )}
+
+                {scrapNotice && (
+                  <div className="text-xs text-[#2E4839] font-medium bg-[#4B6B58]/10 rounded-lg px-2.5 py-1.5">
+                    {scrapNotice}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  <div>
+                    <label className="block text-[11px] text-[#6E675F] mb-0.5">Ткань (₽)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={activeProject.fabricCost ?? ''}
+                      onChange={(e) =>
+                        updateProjectField(
+                          activeProject.id,
+                          'fabricCost',
+                          parseFloat(e.target.value) || 0
+                        )
+                      }
+                      placeholder="0"
+                      className="w-full rounded-lg border border-[#DDD5C9] bg-white px-2 py-1.5 font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6E675F] mb-0.5">Фурнитура (₽)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={activeProject.notionsCost ?? ''}
+                      onChange={(e) =>
+                        updateProjectField(
+                          activeProject.id,
+                          'notionsCost',
+                          parseFloat(e.target.value) || 0
+                        )
+                      }
+                      placeholder="0"
+                      className="w-full rounded-lg border border-[#DDD5C9] bg-white px-2 py-1.5 font-semibold"
+                    />
+                  </div>
+                  <div className="rounded-lg bg-white border border-[#EAE4DC] p-1.5 flex flex-col justify-center items-center">
+                    <span className="text-[10px] text-[#7B746B]">Итого</span>
+                    <span className="text-sm font-bold text-[#C85A3F]">
+                      {((activeProject.fabricCost || 0) + (activeProject.notionsCost || 0)).toLocaleString('ru-RU')} ₽
+                    </span>
+                  </div>
+                </div>
               </div>
 
               {/* Adjustments memo */}

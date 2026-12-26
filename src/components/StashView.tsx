@@ -329,6 +329,11 @@ export function StashView({ stash, setStash, onStartProjectFromStash }: StashVie
                       <span className="px-2 py-0.5 rounded-full bg-[#FAF8F5] border border-[#EAE4DC] text-[#4A453F]">
                         {item.color}
                       </span>
+                      {item.isScrap && (
+                        <span className="px-2 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-semibold">
+                          Лоскут
+                        </span>
+                      )}
                       <button
                         onClick={() => togglePrewashed(item.id)}
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border transition ${

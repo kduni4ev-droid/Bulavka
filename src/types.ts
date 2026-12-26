@@ -103,6 +103,9 @@ export interface SewingProject {
   pdfStorageId?: string;
   pdfFileName?: string;
   sourceUrl?: string;
+  fitScaleX?: number; // % width adjustment (e.g. 100 = 1:1)
+  fitScaleY?: number; // % height/length adjustment (e.g. 96 = shorter)
+  profileId?: string;
   steps: ProjectStep[];
   createdAt: string;
 }
@@ -149,6 +152,11 @@ export interface UserMeasurements {
   bustCm: number;
   waistCm: number;
   hipsCm: number;
+}
+
+export interface MeasurementProfile extends UserMeasurements {
+  id: string;
+  name: string;
 }
 
 export interface CommunityReview {

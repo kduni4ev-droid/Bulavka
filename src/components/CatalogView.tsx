@@ -29,6 +29,7 @@ import { savePdfToStore } from '../services/pdfStore';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import type {
   FabricGroup,
+  MeasurementProfile,
   ParsedPattern,
   PatternAudience,
   PatternCategory,
@@ -37,17 +38,26 @@ import type {
 } from '../types';
 
 interface CatalogViewProps {
-  measurements: UserMeasurements;
-  setMeasurements: React.Dispatch<React.SetStateAction<UserMeasurements>>;
+  profiles: MeasurementProfile[];
+  activeProfileId: string | null;
+  setActiveProfileId: React.Dispatch<React.SetStateAction<string | null>>;
+  onGoToSettings: () => void;
   livePatterns: ParsedPattern[];
   setLivePatterns: React.Dispatch<React.SetStateAction<ParsedPattern[]>>;
   onAdoptPatternToProject: (
     pattern: ParsedPattern,
     adjustmentsSummary: string,
     sizeLabel: string,
-    pdfMeta?: { storageId: string; fileName: string }
+    pdfMeta?: { storageId: string; fileName: string; fitScaleX?: number; fitScaleY?: number; profileId?: string }
   ) => void;
-  onOpenPdfInProjector: (name: string, bytes: Uint8Array, openPrint?: boolean) => void;
+  onOpenPdfInProjector: (
+    name: string,
+    bytes: Uint8Array,
+    openPrint?: boolean,
+    fitScaleX?: number,
+    fitScaleY?: number
+  ) => void;
+  registerBackHandler: (fn: (() => boolean) | null) => void;
 }
 
 const CATEGORY_LABELS: Record<PatternCategory | 'all', string> = {
@@ -106,13 +116,25 @@ const DEFAULT_FILTERS: CatalogFilters = {
 };
 
 export function CatalogView({
-  measurements,
-  setMeasurements,
+  profiles,
+  activeProfileId,
+  setActiveProfileId,
+  onGoToSettings,
   livePatterns,
   setLivePatterns,
   onAdoptPatternToProject,
   onOpenPdfInProjector,
+  registerBackHandler,
 }: CatalogViewProps) {
+  const activeProfile =
+    profiles.find((p) => p.id === activeProfileId) || profiles[0] || null;
+  const fallbackMeasurements: UserMeasurements = activeProfile || {
+    heightCm: 168,
+    bustCm: 88,
+    waistCm: 70,
+    hipsCm: 96,
+  };
+
   const [filters, setFilters] = useLocalStorage<CatalogFilters>(
     'bulavka_catalog_filters_v3',
     DEFAULT_FILTERS
@@ -129,30 +151,66 @@ export function CatalogView({
 
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
 
-  const [showMeasurements, setShowMeasurements] = useState(false);
   const [selectedPattern, setSelectedPattern] = useState<ParsedPattern | null>(null);
+  const [fitScaleX, setFitScaleX] = useState<number>(100);
+  const [fitScaleY, setFitScaleY] = useState<number>(100);
   const [refreshing, setRefreshing] = useState(false);
   const [parsingLive, setParsingLive] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState('');
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [pdfError, setPdfError] = useState('');
 
+  // Register Android back handler to close open pattern modal first
+  const openPatternModal = (p: ParsedPattern) => {
+    setSelectedPattern(p);
+    setPdfError('');
+    if (activeProfile) {
+      const baseH = p.baseHeightCm || 168;
+      const autoY = Math.max(80, Math.min(120, Number(((activeProfile.heightCm / baseH) * 100).toFixed(1))));
+      setFitScaleX(100);
+      setFitScaleY(autoY);
+    } else {
+      setFitScaleX(100);
+      setFitScaleY(100);
+    }
+    registerBackHandler(() => {
+      setSelectedPattern(null);
+      registerBackHandler(null);
+      return true;
+    });
+  };
+
+  const closePatternModal = () => {
+    setSelectedPattern(null);
+    registerBackHandler(null);
+  };
+
   const handleDownloadAndSaveToProject = async (pattern: ParsedPattern, openProjectorAfter: boolean) => {
     setPdfError('');
     const targetUrl = pattern.pdfUrl || pattern.sourceUrl;
-    const fit = calculateFitAdjustment(pattern, measurements);
+    const fit = calculateFitAdjustment(pattern, fallbackMeasurements);
     const summary = [
+      activeProfile ? `Профиль мерок: ${activeProfile.name} (${activeProfile.heightCm} см, ОГ ${activeProfile.bustCm}, ОТ ${activeProfile.waistCm}, ОБ ${activeProfile.hipsCm})` : 'Профиль мерок не выбран',
+      `Подгонка масштаба PDF: Ширина X = ${fitScaleX}%, Длина/Рост Y = ${fitScaleY}%`,
       fit.gradingSummary,
       ...fit.heightAdjustments,
       `Рекомендуемый припуск: ${fit.recommendedAllowanceMm} мм`,
       `Источник: ${pattern.sourceUrl}`,
     ].join('\n');
-    const sizeLbl = `RU ${fit.bustSize.ru}/${fit.hipsSize.ru} · рост ${measurements.heightCm}`;
+    const sizeLbl = activeProfile
+      ? `${activeProfile.name}: RU ${fit.bustSize.ru}/${fit.hipsSize.ru} · ${activeProfile.heightCm} см`
+      : `Масштаб X:${fitScaleX}% Y:${fitScaleY}%`;
 
     if (!Capacitor.isNativePlatform()) {
       window.open(targetUrl, '_blank', 'noopener,noreferrer');
-      onAdoptPatternToProject(pattern, summary, sizeLbl);
-      setSelectedPattern(null);
+      onAdoptPatternToProject(pattern, summary, sizeLbl, {
+        storageId: '',
+        fileName: '',
+        fitScaleX,
+        fitScaleY,
+        profileId: activeProfile?.id,
+      });
+      closePatternModal();
       return;
     }
 
@@ -168,11 +226,17 @@ export function CatalogView({
       const pdfName = res.fileName || `${pattern.title}.pdf`;
       await savePdfToStore(storageId, pdfName, bytes);
 
-      setSelectedPattern(null);
+      closePatternModal();
       if (openProjectorAfter) {
-        onOpenPdfInProjector(pdfName, bytes, false);
+        onOpenPdfInProjector(pdfName, bytes, false, fitScaleX, fitScaleY);
       } else {
-        onAdoptPatternToProject(pattern, summary, sizeLbl, { storageId, fileName: pdfName });
+        onAdoptPatternToProject(pattern, summary, sizeLbl, {
+          storageId,
+          fileName: pdfName,
+          fitScaleX,
+          fitScaleY,
+          profileId: activeProfile?.id,
+        });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Не удалось загрузить PDF';
@@ -264,7 +328,7 @@ export function CatalogView({
   };
 
   const selectedFit = selectedPattern
-    ? calculateFitAdjustment(selectedPattern, measurements)
+    ? calculateFitAdjustment(selectedPattern, fallbackMeasurements)
     : null;
 
   return (
@@ -281,17 +345,27 @@ export function CatalogView({
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <button
-            onClick={() => setShowMeasurements((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-medium transition ${
-              showMeasurements
-                ? 'bg-[#C85A3F] text-white border-[#C85A3F]'
-                : 'bg-white text-[#1F1D1B] border-[#EAE4DC] hover:border-[#C85A3F]'
-            }`}
-          >
-            <Ruler className="w-4 h-4" />
-            Мерки ({measurements.bustCm}/{measurements.waistCm}/{measurements.hipsCm})
-          </button>
+          {profiles.length > 0 ? (
+            <select
+              value={activeProfile?.id || ''}
+              onChange={(e) => setActiveProfileId(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-[#EAE4DC] bg-white text-xs sm:text-sm font-medium text-[#1F1D1B] focus:outline-none focus:border-[#C85A3F]"
+            >
+              {profiles.map((prof) => (
+                <option key={prof.id} value={prof.id}>
+                  Мерки: {prof.name} ({prof.bustCm}/{prof.waistCm}/{prof.hipsCm})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <button
+              onClick={onGoToSettings}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-[#C85A3F] bg-white text-[#C85A3F] text-xs sm:text-sm font-medium hover:bg-rose-50/40 transition"
+            >
+              <Ruler className="w-4 h-4" />
+              Добавить мерки
+            </button>
+          )}
 
           <button
             onClick={handleRefreshFromGitHub}
@@ -354,80 +428,6 @@ export function CatalogView({
       {refreshMsg && (
         <div className="rounded-xl bg-[#4B6B58]/10 border border-[#4B6B58]/30 px-3.5 py-2 text-xs font-medium text-[#2E4839]">
           {refreshMsg}
-        </div>
-      )}
-
-      {/* Measurements panel */}
-      {showMeasurements && (
-        <div className="bg-white border border-[#C85A3F]/30 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold text-[#1F1D1B]">
-                Ваш профиль мерок для авто-подгонки выкроек
-              </h2>
-              <p className="text-xs text-[#6E675F]">
-                Для каждой выкройки рассчитывается нужный размер (RU/EU/US), градация и коррекция роста
-              </p>
-            </div>
-            <button onClick={() => setShowMeasurements(false)} className="text-[#6E675F] hover:text-[#1F1D1B]">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-[#6E675F] mb-1">Рост (см)</label>
-              <input
-                type="number"
-                min="120"
-                max="210"
-                value={measurements.heightCm}
-                onChange={(e) =>
-                  setMeasurements((m) => ({ ...m, heightCm: parseInt(e.target.value, 10) || 168 }))
-                }
-                className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm font-semibold focus:outline-none focus:border-[#C85A3F]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#6E675F] mb-1">ОГ — Грудь (см)</label>
-              <input
-                type="number"
-                min="65"
-                max="150"
-                value={measurements.bustCm}
-                onChange={(e) =>
-                  setMeasurements((m) => ({ ...m, bustCm: parseInt(e.target.value, 10) || 92 }))
-                }
-                className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm font-semibold focus:outline-none focus:border-[#C85A3F]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#6E675F] mb-1">ОТ — Талия (см)</label>
-              <input
-                type="number"
-                min="50"
-                max="140"
-                value={measurements.waistCm}
-                onChange={(e) =>
-                  setMeasurements((m) => ({ ...m, waistCm: parseInt(e.target.value, 10) || 72 }))
-                }
-                className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm font-semibold focus:outline-none focus:border-[#C85A3F]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#6E675F] mb-1">ОБ — Бёдра (см)</label>
-              <input
-                type="number"
-                min="70"
-                max="160"
-                value={measurements.hipsCm}
-                onChange={(e) =>
-                  setMeasurements((m) => ({ ...m, hipsCm: parseInt(e.target.value, 10) || 98 }))
-                }
-                className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm font-semibold focus:outline-none focus:border-[#C85A3F]"
-              />
-            </div>
-          </div>
         </div>
       )}
 
@@ -562,17 +562,17 @@ export function CatalogView({
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {displayedPatterns.map((p) => {
-                  const fit = calculateFitAdjustment(p, measurements);
+                  const fit = activeProfile ? calculateFitAdjustment(p, activeProfile) : null;
                   return (
                     <div
                       key={p.id}
-                      onClick={() => setSelectedPattern(p)}
+                      onClick={() => openPatternModal(p)}
                       role="button"
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          setSelectedPattern(p);
+                          openPatternModal(p);
                         }
                       }}
                       className="bg-white border border-[#EAE4DC] rounded-2xl overflow-hidden flex flex-col justify-between shadow-2xs hover:border-[#C85A3F]/60 active:scale-[0.99] transition cursor-pointer"
@@ -625,9 +625,9 @@ export function CatalogView({
                             {p.title}
                           </h3>
 
-                          {p.audience !== 'kids' && (
+                          {fit && activeProfile && p.audience !== 'kids' && (
                             <div className="text-[11px] rounded-lg bg-[#FAF8F5] border border-[#EAE4DC] px-2.5 py-1.5 text-[#3F3A35]">
-                              Ваш размер: <strong className="text-[#C85A3F]">RU {fit.bustSize.ru}</strong> ({fit.bustSize.intl})
+                              {activeProfile.name}: <strong className="text-[#C85A3F]">RU {fit.bustSize.ru}</strong> ({fit.bustSize.intl})
                               {fit.needsGrading && (
                                 <span className="text-amber-700 font-medium"> · градация</span>
                               )}
@@ -640,7 +640,7 @@ export function CatalogView({
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            setSelectedPattern(p);
+                            openPatternModal(p);
                           }}
                           className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
                         >
@@ -681,8 +681,8 @@ export function CatalogView({
       {/* SUBTAB 2: BASE PATTERN BUILDER */}
       {subTab === 'builder' && (
         <BasePatternBuilder
-          measurements={measurements}
-          setMeasurements={setMeasurements}
+          measurements={fallbackMeasurements}
+          setMeasurements={() => onGoToSettings()}
           onSaveToProjects={(title, summary, sizeLabel) => {
             onAdoptPatternToProject(
               {
@@ -694,7 +694,7 @@ export function CatalogView({
                 imageUrl: '',
                 language: 'ru',
                 sizeRange: sizeLabel,
-                baseHeightCm: measurements.heightCm,
+                baseHeightCm: fallbackMeasurements.heightCm,
                 category: title.toLowerCase().includes('юбка')
                   ? 'skirt'
                   : title.toLowerCase().includes('свитшот')
@@ -713,12 +713,12 @@ export function CatalogView({
       )}
 
       {/* SUBTAB 3: JOURNAL & PERSONAL BLOG/VLOG */}
-      {subTab === 'journal' && <JournalView measurements={measurements} />}
+      {subTab === 'journal' && <JournalView measurements={fallbackMeasurements} />}
 
-      {/* Pattern Detail & Fit Adapter Modal */}
+      {/* Pattern Detail & Real Fit Adapter Modal */}
       {selectedPattern && selectedFit && (
         <div
-          onClick={() => setSelectedPattern(null)}
+          onClick={closePatternModal}
           className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
         >
           <div
@@ -726,14 +726,14 @@ export function CatalogView({
             className="bg-white border border-[#EAE4DC] rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto shadow-xl"
           >
             {selectedPattern.imageUrl && (
-              <div className="relative h-56 sm:h-64 bg-[#F3ECE3]">
+              <div className="relative h-52 sm:h-60 bg-[#F3ECE3]">
                 <img
                   src={selectedPattern.imageUrl}
                   alt={selectedPattern.title}
                   className="w-full h-full object-cover object-top"
                 />
                 <button
-                  onClick={() => setSelectedPattern(null)}
+                  onClick={closePatternModal}
                   className="absolute top-3 right-3 p-2 rounded-full bg-black/55 text-white hover:bg-black/75 transition"
                 >
                   <X className="w-4 h-4" />
@@ -757,9 +757,6 @@ export function CatalogView({
                     <span className="px-2 py-0.5 rounded-md bg-[#4B6B58]/10 text-[#2E4839]">
                       {DIFFICULTY_LABELS[selectedPattern.difficulty]}
                     </span>
-                    <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
-                      {selectedPattern.sizeRange}
-                    </span>
                   </div>
                   <h2 className="text-lg font-bold text-[#1F1D1B] leading-snug">
                     {selectedPattern.title}
@@ -767,7 +764,7 @@ export function CatalogView({
                 </div>
                 {!selectedPattern.imageUrl && (
                   <button
-                    onClick={() => setSelectedPattern(null)}
+                    onClick={closePatternModal}
                     className="p-1.5 rounded-lg text-[#9A9288] hover:text-[#1F1D1B] hover:bg-[#FAF8F5]"
                   >
                     <X className="w-5 h-5" />
@@ -775,62 +772,127 @@ export function CatalogView({
                 )}
               </div>
 
-              {selectedPattern.excerpt && (
-                <p className="text-xs text-[#554F48] leading-relaxed">{selectedPattern.excerpt}</p>
+              {/* Profile selector + REAL X/Y PDF Fit Controls */}
+              <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#1F1D1B]">Подгонка выкройки под мерки</span>
+                  {profiles.length > 0 ? (
+                    <select
+                      value={activeProfile?.id || ''}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setActiveProfileId(nextId);
+                        const pr = profiles.find((x) => x.id === nextId);
+                        if (pr) {
+                          const autoY = Math.max(
+                            80,
+                            Math.min(120, Number(((pr.heightCm / (selectedPattern.baseHeightCm || 168)) * 100).toFixed(1)))
+                          );
+                          setFitScaleY(autoY);
+                        }
+                      }}
+                      className="rounded-lg border border-[#DDD5C9] bg-white px-2 py-1 text-xs font-semibold"
+                    >
+                      {profiles.map((pr) => (
+                        <option key={pr.id} value={pr.id}>
+                          {pr.name} ({pr.heightCm} см)
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closePatternModal();
+                        onGoToSettings();
+                      }}
+                      className="text-xs font-semibold text-[#C85A3F] hover:underline"
+                    >
+                      + Добавить профиль мерок
+                    </button>
+                  )}
+                </div>
+
+                {activeProfile && (
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-lg bg-white border border-[#EAE4DC] p-2">
+                      <div className="text-[10px] text-[#7B746B]">Грудь ({activeProfile.bustCm})</div>
+                      <div className="text-sm font-bold text-[#1F1D1B]">RU {selectedFit.bustSize.ru}</div>
+                      <div className="text-[10px] text-[#C85A3F]">{selectedFit.bustSize.intl}</div>
+                    </div>
+                    <div className="rounded-lg bg-white border border-[#EAE4DC] p-2">
+                      <div className="text-[10px] text-[#7B746B]">Талия ({activeProfile.waistCm})</div>
+                      <div className="text-sm font-bold text-[#1F1D1B]">RU {selectedFit.waistSize.ru}</div>
+                      <div className="text-[10px] text-[#C85A3F]">{selectedFit.waistSize.intl}</div>
+                    </div>
+                    <div className="rounded-lg bg-white border border-[#EAE4DC] p-2">
+                      <div className="text-[10px] text-[#7B746B]">Бёдра ({activeProfile.hipsCm})</div>
+                      <div className="text-sm font-bold text-[#1F1D1B]">RU {selectedFit.hipsSize.ru}</div>
+                      <div className="text-[10px] text-[#C85A3F]">{selectedFit.hipsSize.intl}</div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Real X & Y scale sliders applied directly to PDF in Projector and A4 Print */}
+                <div className="space-y-2 pt-1">
+                  <div>
+                    <div className="flex justify-between text-xs mb-1">
+                      <span className="text-[#4A453F] font-medium">Масштаб по ширине (X — обхваты)</span>
+                      <span className="font-mono font-bold text-[#C85A3F]">{fitScaleX}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="80"
+                      max="120"
+                      step="0.5"
+                      value={fitScaleX}
+                      onChange={(e) => setFitScaleX(Number(e.target.value))}
+                      className="w-full accent-[#C85A3F]"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-xs mb-1">
+                      <span className="text-[#4A453F] font-medium">Масштаб по длине (Y — рост)</span>
+                      <span className="font-mono font-bold text-[#4B6B58]">{fitScaleY}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="80"
+                      max="120"
+                      step="0.5"
+                      value={fitScaleY}
+                      onChange={(e) => setFitScaleY(Number(e.target.value))}
+                      className="w-full accent-[#4B6B58]"
+                    />
+                  </div>
+                  <p className="text-[11px] text-[#6E675F]">
+                    Эти коэффициенты применяются напрямую к PDF-выкройке в Проекторе и при нарезке на бумагу A4 (1:1).
+                  </p>
+                </div>
+              </div>
+
+              {activeProfile && (
+                <div className="space-y-2">
+                  <div className="rounded-xl bg-amber-50/80 border border-amber-200 p-3 text-xs text-amber-950">
+                    <div className="font-semibold flex items-center gap-1.5 mb-0.5">
+                      <Sparkles className="w-4 h-4 text-amber-700" />
+                      Совмещение размеров
+                    </div>
+                    <p>{selectedFit.gradingSummary}</p>
+                  </div>
+                  <div className="rounded-xl bg-[#4B6B58]/8 border border-[#4B6B58]/25 p-3 text-xs text-[#2E4839]">
+                    <div className="font-semibold flex items-center gap-1.5 mb-1">
+                      <CheckCircle2 className="w-4 h-4" />
+                      Рекомендации под рост {activeProfile.heightCm} см
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      {selectedFit.heightAdjustments.map((line, i) => (
+                        <li key={i}>{line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
               )}
-
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-2.5">
-                <div className="text-[10px] uppercase text-[#7B746B]">Грудь ({measurements.bustCm})</div>
-                <div className="text-base font-bold text-[#1F1D1B]">RU {selectedFit.bustSize.ru}</div>
-                <div className="text-[11px] text-[#C85A3F] font-medium">
-                  {selectedFit.bustSize.intl} / US {selectedFit.bustSize.us}
-                </div>
-              </div>
-              <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-2.5">
-                <div className="text-[10px] uppercase text-[#7B746B]">Талия ({measurements.waistCm})</div>
-                <div className="text-base font-bold text-[#1F1D1B]">RU {selectedFit.waistSize.ru}</div>
-                <div className="text-[11px] text-[#C85A3F] font-medium">
-                  {selectedFit.waistSize.intl} / US {selectedFit.waistSize.us}
-                </div>
-              </div>
-              <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE4DC] p-2.5">
-                <div className="text-[10px] uppercase text-[#7B746B]">Бёдра ({measurements.hipsCm})</div>
-                <div className="text-base font-bold text-[#1F1D1B]">RU {selectedFit.hipsSize.ru}</div>
-                <div className="text-[11px] text-[#C85A3F] font-medium">
-                  {selectedFit.hipsSize.intl} / US {selectedFit.hipsSize.us}
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-2.5">
-              <div className="rounded-xl bg-amber-50/80 border border-amber-200 p-3 text-xs text-amber-950 space-y-1">
-                <div className="font-semibold flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-amber-700" />
-                  План совмещения размеров
-                </div>
-                <p>{selectedFit.gradingSummary}</p>
-              </div>
-
-              <div className="rounded-xl bg-[#4B6B58]/8 border border-[#4B6B58]/25 p-3 text-xs text-[#2E4839] space-y-1.5">
-                <div className="font-semibold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4" />
-                  Корректировка под ваш рост ({measurements.heightCm} см) и припуски
-                </div>
-                <ul className="list-disc pl-4 space-y-1">
-                  {selectedFit.heightAdjustments.map((line, i) => (
-                    <li key={i}>{line}</li>
-                  ))}
-                  <li>
-                    Рекомендуемый припуск для «{FABRIC_LABELS[selectedPattern.fabricGroup]}»:{' '}
-                    <strong>{selectedFit.recommendedAllowanceMm} мм</strong>.
-                  </li>
-                  <li>
-                    Ориентировочный расход ткани: <strong>~{selectedPattern.recommendedMeters} м</strong>.
-                  </li>
-                </ul>
-              </div>
-            </div>
 
             <div className="space-y-2 pt-1">
               {pdfError && (
@@ -867,13 +929,22 @@ export function CatalogView({
                   type="button"
                   onClick={() => {
                     const summary = [
+                      `Подгонка PDF: Ширина X=${fitScaleX}%, Длина Y=${fitScaleY}%`,
                       selectedFit.gradingSummary,
                       ...selectedFit.heightAdjustments,
                       `Источник: ${selectedPattern.sourceUrl}`,
                     ].join('\n');
-                    const sizeLbl = `RU ${selectedFit.bustSize.ru}/${selectedFit.hipsSize.ru} · рост ${measurements.heightCm}`;
-                    onAdoptPatternToProject(selectedPattern, summary, sizeLbl);
-                    setSelectedPattern(null);
+                    const sizeLbl = activeProfile
+                      ? `${activeProfile.name}: RU ${selectedFit.bustSize.ru}/${selectedFit.hipsSize.ru} · ${activeProfile.heightCm} см`
+                      : `X:${fitScaleX}% Y:${fitScaleY}%`;
+                    onAdoptPatternToProject(selectedPattern, summary, sizeLbl, {
+                      storageId: '',
+                      fileName: '',
+                      fitScaleX,
+                      fitScaleY,
+                      profileId: activeProfile?.id,
+                    });
+                    closePatternModal();
                   }}
                   className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl border border-[#DDD5C9] text-[#1F1D1B] text-xs font-medium hover:border-[#C85A3F] transition"
                 >

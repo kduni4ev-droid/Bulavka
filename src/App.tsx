@@ -33,18 +33,17 @@ import type {
   MachineSpec,
   StashItem,
   SewingProject,
-  UserMeasurements,
+  MeasurementProfile,
   ParsedPattern,
 } from './types';
 
 type MainTab = 'catalog' | 'machines' | 'projector' | 'stash' | 'projects' | 'settings';
 
-const EMPTY_MEASUREMENTS: UserMeasurements = {
-  heightCm: 168,
-  bustCm: 88,
-  waistCm: 70,
-  hipsCm: 96,
-};
+declare global {
+  interface Window {
+    __bulavkaHandleBack?: () => boolean;
+  }
+}
 
 const NAV_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Sliders }[] = [
   { id: 'catalog', label: 'Каталог выкроек', shortLabel: 'Выкройки', icon: Compass },
@@ -57,10 +56,26 @@ const NAV_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof 
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('catalog');
+  const tabHistoryRef = useRef<MainTab[]>([]);
+  const childBackHandlerRef = useRef<(() => boolean) | null>(null);
 
-  const [measurements, setMeasurements] = useLocalStorage<UserMeasurements>(
-    'bulavka_measurements_v2',
-    EMPTY_MEASUREMENTS
+  const navigateTab = useCallback((nextTab: MainTab) => {
+    setActiveTab((prev) => {
+      if (prev !== nextTab) {
+        tabHistoryRef.current = [...tabHistoryRef.current.slice(-15), prev];
+      }
+      return nextTab;
+    });
+  }, []);
+
+  // Multi-person measurement profiles (empty by default — NO hardcoded presets!)
+  const [profiles, setProfiles] = useLocalStorage<MeasurementProfile[]>(
+    'bulavka_measurement_profiles_v1',
+    []
+  );
+  const [activeProfileId, setActiveProfileId] = useLocalStorage<string | null>(
+    'bulavka_active_profile_v1',
+    null
   );
   const [livePatterns, setLivePatterns] = useLocalStorage<ParsedPattern[]>(
     'bulavka_live_patterns_v2',
@@ -79,17 +94,45 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const skipNextCloudSaveRef = useRef(false);
 
-  // Auto-updater state
-  const [appVersion, setAppVersion] = useState<string>('0.9.0');
+  // Auto-updater & PDF state
+  const [appVersion, setAppVersion] = useState<string>('1.0.0');
   const [externalPdf, setExternalPdf] = useState<{
     name: string;
     bytes: Uint8Array;
     openPrint?: boolean;
+    fitScaleX?: number;
+    fitScaleY?: number;
   } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<ReleaseInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateToast, setUpdateToast] = useState<string>('');
+
+  // Android hardware back button / gesture handler
+  useEffect(() => {
+    window.__bulavkaHandleBack = () => {
+      if (showUpdateModal) {
+        setShowUpdateModal(false);
+        return true;
+      }
+      if (childBackHandlerRef.current && childBackHandlerRef.current()) {
+        return true;
+      }
+      if (tabHistoryRef.current.length > 0) {
+        const prev = tabHistoryRef.current.pop()!;
+        setActiveTab(prev);
+        return true;
+      }
+      if (activeTab !== 'catalog') {
+        setActiveTab('catalog');
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete window.__bulavkaHandleBack;
+    };
+  }, [showUpdateModal, activeTab]);
 
   const pullFromCloud = useCallback(
     async (uid: string) => {
@@ -102,14 +145,15 @@ export default function App() {
           if (Array.isArray(cloud.customMachines)) setCustomMachines(cloud.customMachines);
           if (Array.isArray(cloud.stash)) setStash(cloud.stash);
           if (Array.isArray(cloud.projects)) setProjects(cloud.projects);
-          if (cloud.measurements) setMeasurements(cloud.measurements);
+          if (Array.isArray(cloud.measurementProfiles)) setProfiles(cloud.measurementProfiles);
+          if (cloud.activeProfileId !== undefined) setActiveProfileId(cloud.activeProfileId);
         }
         setSyncStatus('synced');
       } catch {
         setSyncStatus('error');
       }
     },
-    [setGarage, setCustomMachines, setStash, setProjects, setMeasurements]
+    [setGarage, setCustomMachines, setStash, setProjects, setProfiles, setActiveProfileId]
   );
 
   useEffect(() => {
@@ -138,7 +182,8 @@ export default function App() {
           customMachines,
           stash,
           projects,
-          measurements,
+          measurementProfiles: profiles,
+          activeProfileId,
           updatedAt: new Date().toISOString(),
         };
         await saveUserDataToCloud(user.uid, payload);
@@ -148,7 +193,7 @@ export default function App() {
       }
     }, 1200);
     return () => clearTimeout(timer);
-  }, [user, garage, customMachines, stash, projects, measurements]);
+  }, [user, garage, customMachines, stash, projects, profiles, activeProfileId]);
 
   useEffect(() => {
     getCurrentAppVersion().then(setAppVersion);
@@ -189,7 +234,8 @@ export default function App() {
         customMachines,
         stash,
         projects,
-        measurements,
+        measurementProfiles: profiles,
+        activeProfileId,
         updatedAt: new Date().toISOString(),
       });
       setSyncStatus('synced');
@@ -204,7 +250,8 @@ export default function App() {
       customMachines,
       stash,
       projects,
-      measurements,
+      measurementProfiles: profiles,
+      activeProfileId,
       updatedAt: new Date().toISOString(),
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -222,7 +269,8 @@ export default function App() {
     if (Array.isArray(parsed.customMachines)) setCustomMachines(parsed.customMachines);
     if (Array.isArray(parsed.stash)) setStash(parsed.stash);
     if (Array.isArray(parsed.projects)) setProjects(parsed.projects);
-    if (parsed.measurements) setMeasurements(parsed.measurements);
+    if (Array.isArray(parsed.measurementProfiles)) setProfiles(parsed.measurementProfiles);
+    if (parsed.activeProfileId !== undefined) setActiveProfileId(parsed.activeProfileId);
   };
 
   const handleStartProjectFromStash = (item: StashItem) => {
@@ -236,6 +284,8 @@ export default function App() {
       sizeLabel: 'Свои мерки',
       status: 'in_progress',
       adjustments: '',
+      fitScaleX: 100,
+      fitScaleY: 100,
       steps: tpl.steps.map((s, idx) => ({
         ...s,
         id: `st-${Date.now()}-${idx}`,
@@ -244,14 +294,20 @@ export default function App() {
       createdAt: new Date().toISOString().slice(0, 10),
     };
     setProjects((prev) => [newProj, ...prev]);
-    setActiveTab('projects');
+    navigateTab('projects');
   };
 
   const handleAdoptPatternToProject = (
     pattern: ParsedPattern,
     adjustmentsSummary: string,
     sizeLabel: string,
-    pdfMeta?: { storageId: string; fileName: string }
+    pdfMeta?: {
+      storageId: string;
+      fileName: string;
+      fitScaleX?: number;
+      fitScaleY?: number;
+      profileId?: string;
+    }
   ) => {
     const tpl =
       pattern.category === 'knitwear'
@@ -267,14 +323,17 @@ export default function App() {
       sizeLabel,
       status: 'in_progress',
       adjustments: adjustmentsSummary,
-      pdfStorageId: pdfMeta?.storageId,
-      pdfFileName: pdfMeta?.fileName,
+      pdfStorageId: pdfMeta?.storageId || undefined,
+      pdfFileName: pdfMeta?.fileName || undefined,
+      fitScaleX: pdfMeta?.fitScaleX || 100,
+      fitScaleY: pdfMeta?.fitScaleY || 100,
+      profileId: pdfMeta?.profileId,
       sourceUrl: pattern.sourceUrl || undefined,
       steps: tpl.steps.map((s, idx) => ({ ...s, id: `st-${Date.now()}-${idx}` })),
       createdAt: new Date().toISOString().slice(0, 10),
     };
     setProjects((prev) => [newProj, ...prev]);
-    setActiveTab('projects');
+    navigateTab('projects');
   };
 
   return (
@@ -301,7 +360,7 @@ export default function App() {
               return (
                 <button
                   key={item.id}
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => navigateTab(item.id)}
                   className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
                     active
                       ? 'bg-[#C85A3F]/10 text-[#C85A3F]'
@@ -327,19 +386,24 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Content (no top mobile header bar — full screen space!) */}
+      {/* Main Content */}
       <main className="flex-1 min-w-0 w-full overflow-x-hidden md:pl-64 pb-24 md:pb-8">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-7">
           {activeTab === 'catalog' && (
             <CatalogView
-              measurements={measurements}
-              setMeasurements={setMeasurements}
+              profiles={profiles}
+              activeProfileId={activeProfileId}
+              setActiveProfileId={setActiveProfileId}
+              onGoToSettings={() => navigateTab('settings')}
               livePatterns={livePatterns}
               setLivePatterns={setLivePatterns}
               onAdoptPatternToProject={handleAdoptPatternToProject}
-              onOpenPdfInProjector={(name, bytes, openPrint) => {
-                setExternalPdf({ name, bytes, openPrint });
-                setActiveTab('projector');
+              onOpenPdfInProjector={(name, bytes, openPrint, fitScaleX, fitScaleY) => {
+                setExternalPdf({ name, bytes, openPrint, fitScaleX, fitScaleY });
+                navigateTab('projector');
+              }}
+              registerBackHandler={(fn) => {
+                childBackHandlerRef.current = fn;
               }}
             />
           )}
@@ -364,9 +428,9 @@ export default function App() {
               projects={projects}
               setProjects={setProjects}
               stash={stash}
-              onOpenPdfInProjector={(name, bytes, openPrint) => {
-                setExternalPdf({ name, bytes, openPrint });
-                setActiveTab('projector');
+              onOpenPdfInProjector={(name, bytes, openPrint, fitScaleX, fitScaleY) => {
+                setExternalPdf({ name, bytes, openPrint, fitScaleX, fitScaleY });
+                navigateTab('projector');
               }}
             />
           )}
@@ -377,8 +441,10 @@ export default function App() {
               onForceSync={handleForceSync}
               onExportBackup={handleExportBackup}
               onImportBackup={handleImportBackup}
-              measurements={measurements}
-              setMeasurements={setMeasurements}
+              profiles={profiles}
+              setProfiles={setProfiles}
+              activeProfileId={activeProfileId}
+              setActiveProfileId={setActiveProfileId}
               appVersion={appVersion}
               updateInfo={updateInfo}
               checkingUpdate={checkingUpdate}
@@ -389,7 +455,7 @@ export default function App() {
         </div>
       </main>
 
-      {/* Mobile Bottom Navigation (6 tabs including Settings) */}
+      {/* Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#EAE4DC] safe-bottom">
         <div className="grid grid-cols-6">
           {NAV_ITEMS.map((item) => {
@@ -398,7 +464,7 @@ export default function App() {
             return (
               <button
                 key={item.id}
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => navigateTab(item.id)}
                 className={`relative flex flex-col items-center justify-center py-2.5 gap-0.5 text-[10px] font-medium transition ${
                   active ? 'text-[#C85A3F]' : 'text-[#7B746B]'
                 }`}

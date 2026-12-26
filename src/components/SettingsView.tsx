@@ -13,6 +13,13 @@ import {
   RefreshCw,
   Ruler,
   Info,
+  Plus,
+  Pencil,
+  Trash2,
+  History,
+  ChevronDown,
+  ChevronUp,
+  X,
 } from 'lucide-react';
 import { isFirebaseConfigured, YANDEX_CLIENT_ID } from '../config/firebaseConfig';
 import {
@@ -22,7 +29,8 @@ import {
   registerWithEmail,
 } from '../services/firebase';
 import { AppUpdater, type ReleaseInfo } from '../services/updater';
-import type { UserMeasurements } from '../types';
+import { APP_CHANGELOG } from '../data/changelog';
+import type { MeasurementProfile } from '../types';
 
 interface SettingsViewProps {
   user: User | null;
@@ -30,8 +38,10 @@ interface SettingsViewProps {
   onForceSync: () => Promise<void>;
   onExportBackup: () => void;
   onImportBackup: (jsonText: string) => void;
-  measurements: UserMeasurements;
-  setMeasurements: React.Dispatch<React.SetStateAction<UserMeasurements>>;
+  profiles: MeasurementProfile[];
+  setProfiles: React.Dispatch<React.SetStateAction<MeasurementProfile[]>>;
+  activeProfileId: string | null;
+  setActiveProfileId: React.Dispatch<React.SetStateAction<string | null>>;
   appVersion: string;
   updateInfo: ReleaseInfo | null;
   checkingUpdate: boolean;
@@ -45,8 +55,10 @@ export function SettingsView({
   onForceSync,
   onExportBackup,
   onImportBackup,
-  measurements,
-  setMeasurements,
+  profiles,
+  setProfiles,
+  activeProfileId,
+  setActiveProfileId,
   appVersion,
   updateInfo,
   checkingUpdate,
@@ -60,6 +72,80 @@ export function SettingsView({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+
+  // Multi-profile measurements CRUD state
+  const [showProfileForm, setShowProfileForm] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [pName, setPName] = useState('');
+  const [pHeight, setPHeight] = useState('');
+  const [pBust, setPBust] = useState('');
+  const [pWaist, setPWaist] = useState('');
+  const [pHips, setPHips] = useState('');
+
+  // Changelog drawer state
+  const [showChangelog, setShowChangelog] = useState(false);
+
+  const openNewProfile = () => {
+    setEditingProfileId(null);
+    setPName('');
+    setPHeight('');
+    setPBust('');
+    setPWaist('');
+    setPHips('');
+    setShowProfileForm(true);
+  };
+
+  const openEditProfile = (prof: MeasurementProfile) => {
+    setEditingProfileId(prof.id);
+    setPName(prof.name);
+    setPHeight(String(prof.heightCm));
+    setPBust(String(prof.bustCm));
+    setPWaist(String(prof.waistCm));
+    setPHips(String(prof.hipsCm));
+    setShowProfileForm(true);
+  };
+
+  const handleSaveProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pName.trim()) return;
+    const heightCm = Math.max(50, Math.min(220, parseInt(pHeight, 10) || 168));
+    const bustCm = Math.max(40, Math.min(180, parseInt(pBust, 10) || 88));
+    const waistCm = Math.max(35, Math.min(170, parseInt(pWaist, 10) || 70));
+    const hipsCm = Math.max(40, Math.min(190, parseInt(pHips, 10) || 96));
+
+    if (editingProfileId) {
+      setProfiles((prev) =>
+        prev.map((p) =>
+          p.id === editingProfileId
+            ? { ...p, name: pName.trim(), heightCm, bustCm, waistCm, hipsCm }
+            : p
+        )
+      );
+    } else {
+      const newProf: MeasurementProfile = {
+        id: `prof-${Date.now()}`,
+        name: pName.trim(),
+        heightCm,
+        bustCm,
+        waistCm,
+        hipsCm,
+      };
+      setProfiles((prev) => [...prev, newProf]);
+      setActiveProfileId(newProf.id);
+    }
+    setShowProfileForm(false);
+    setEditingProfileId(null);
+  };
+
+  const handleDeleteProfile = (id: string) => {
+    setProfiles((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      if (activeProfileId === id) {
+        setActiveProfileId(next[0]?.id || null);
+      }
+      return next;
+    });
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -139,7 +225,7 @@ export function SettingsView({
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-[#1F1D1B]">Настройки и Аккаунт</h1>
         <p className="text-sm text-[#6E675F]">
-          Вход в облако, ваши мерки, резервное копирование и обновления приложения
+          Вход в облако, профили мерок, резервное копирование и обновления
         </p>
       </div>
 
@@ -152,7 +238,7 @@ export function SettingsView({
           <div>
             <h2 className="font-bold text-base text-[#1F1D1B]">Аккаунт и облачная синхронизация</h2>
             <p className="text-xs text-[#6E675F]">
-              Сохраняет склад тканей, машинки, мерки и проекты — при переустановке всё восстановится
+              Сохраняет склад тканей, машинки, профили мерок и проекты в облаке
             </p>
           </div>
         </div>
@@ -272,69 +358,164 @@ export function SettingsView({
         )}
       </section>
 
-      {/* 2. Measurements */}
-      <section className="bg-white border border-[#EAE4DC] rounded-2xl p-4 sm:p-5 space-y-3">
-        <div className="flex items-center gap-2">
-          <Ruler className="w-4 h-4 text-[#C85A3F]" />
-          <h2 className="font-bold text-base text-[#1F1D1B]">Мои мерки</h2>
+      {/* 2. Multiple Measurement Profiles (empty by default, full CRUD) */}
+      <section className="bg-white border border-[#EAE4DC] rounded-2xl p-4 sm:p-5 space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Ruler className="w-4 h-4 text-[#C85A3F]" />
+            <h2 className="font-bold text-base text-[#1F1D1B]">Профили мерок ({profiles.length})</h2>
+          </div>
+          <button
+            type="button"
+            onClick={showProfileForm ? () => setShowProfileForm(false) : openNewProfile}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#C85A3F] text-white text-xs font-medium hover:bg-[#B24D34] transition"
+          >
+            {showProfileForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            {showProfileForm ? 'Закрыть' : 'Добавить'}
+          </button>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-[#6E675F] mb-1">Рост (см)</label>
+
+        {showProfileForm && (
+          <form
+            onSubmit={handleSaveProfile}
+            className="rounded-xl bg-[#FAF8F5] border border-[#C85A3F]/30 p-3.5 space-y-3"
+          >
+            <div className="text-xs font-bold text-[#1F1D1B]">
+              {editingProfileId ? 'Редактировать профиль мерок' : 'Новый профиль мерок'}
+            </div>
             <input
-              type="number"
-              min="120"
-              max="210"
-              value={measurements.heightCm}
-              onChange={(e) =>
-                setMeasurements((m) => ({ ...m, heightCm: parseInt(e.target.value, 10) || 168 }))
-              }
-              className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm font-semibold"
+              required
+              value={pName}
+              onChange={(e) => setPName(e.target.value)}
+              placeholder="Кому шьём? (например: Я, Муж, Сын, Дочь) *"
+              className="w-full rounded-xl border border-[#DDD5C9] bg-white px-3 py-2 text-sm focus:outline-none focus:border-[#C85A3F]"
             />
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div>
+                <label className="block text-[11px] text-[#6E675F] mb-1">Рост (см) *</label>
+                <input
+                  required
+                  type="number"
+                  min="50"
+                  max="220"
+                  value={pHeight}
+                  onChange={(e) => setPHeight(e.target.value)}
+                  placeholder="168"
+                  className="w-full rounded-xl border border-[#DDD5C9] bg-white px-2.5 py-2 text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6E675F] mb-1">ОГ — Грудь *</label>
+                <input
+                  required
+                  type="number"
+                  min="40"
+                  max="180"
+                  value={pBust}
+                  onChange={(e) => setPBust(e.target.value)}
+                  placeholder="90"
+                  className="w-full rounded-xl border border-[#DDD5C9] bg-white px-2.5 py-2 text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6E675F] mb-1">ОТ — Талия *</label>
+                <input
+                  required
+                  type="number"
+                  min="35"
+                  max="170"
+                  value={pWaist}
+                  onChange={(e) => setPWaist(e.target.value)}
+                  placeholder="70"
+                  className="w-full rounded-xl border border-[#DDD5C9] bg-white px-2.5 py-2 text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6E675F] mb-1">ОБ — Бёдра *</label>
+                <input
+                  required
+                  type="number"
+                  min="40"
+                  max="190"
+                  value={pHips}
+                  onChange={(e) => setPHips(e.target.value)}
+                  placeholder="98"
+                  className="w-full rounded-xl border border-[#DDD5C9] bg-white px-2.5 py-2 text-sm font-semibold"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              className="w-full py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
+            >
+              {editingProfileId ? 'Сохранить изменения' : 'Сохранить профиль'}
+            </button>
+          </form>
+        )}
+
+        {profiles.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#DDD5C9] p-4 text-center text-xs text-[#6E675F]">
+            Профилей мерок пока нет. Нажмите «Добавить», чтобы завести мерки для себя, мужа, детей или клиентов.
           </div>
-          <div>
-            <label className="block text-xs font-medium text-[#6E675F] mb-1">ОГ — Грудь</label>
-            <input
-              type="number"
-              min="65"
-              max="150"
-              value={measurements.bustCm}
-              onChange={(e) =>
-                setMeasurements((m) => ({ ...m, bustCm: parseInt(e.target.value, 10) || 88 }))
-              }
-              className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm font-semibold"
-            />
+        ) : (
+          <div className="space-y-2">
+            {profiles.map((prof) => {
+              const isActive = prof.id === activeProfileId;
+              return (
+                <div
+                  key={prof.id}
+                  onClick={() => setActiveProfileId(prof.id)}
+                  className={`p-3 rounded-xl border cursor-pointer transition flex items-center justify-between gap-2 ${
+                    isActive
+                      ? 'bg-[#C85A3F]/8 border-[#C85A3F]'
+                      : 'bg-[#FAF8F5] border-[#EAE4DC] hover:border-[#C85A3F]/50'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-[#1F1D1B] truncate">{prof.name}</span>
+                      {isActive && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#C85A3F] text-white font-semibold">
+                          Активен
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-[#6E675F] mt-0.5">
+                      Рост {prof.heightCm} · ОГ {prof.bustCm} · ОТ {prof.waistCm} · ОБ {prof.hipsCm} см
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openEditProfile(prof);
+                      }}
+                      className="p-1.5 rounded-lg text-[#6E675F] hover:text-[#1F1D1B] hover:bg-white"
+                      title="Изменить"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteProfile(prof.id);
+                      }}
+                      className="p-1.5 rounded-lg text-[#9A9288] hover:text-rose-600 hover:bg-rose-50"
+                      title="Удалить"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
-          <div>
-            <label className="block text-xs font-medium text-[#6E675F] mb-1">ОТ — Талия</label>
-            <input
-              type="number"
-              min="50"
-              max="140"
-              value={measurements.waistCm}
-              onChange={(e) =>
-                setMeasurements((m) => ({ ...m, waistCm: parseInt(e.target.value, 10) || 70 }))
-              }
-              className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm font-semibold"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-[#6E675F] mb-1">ОБ — Бёдра</label>
-            <input
-              type="number"
-              min="70"
-              max="160"
-              value={measurements.hipsCm}
-              onChange={(e) =>
-                setMeasurements((m) => ({ ...m, hipsCm: parseInt(e.target.value, 10) || 96 }))
-              }
-              className="w-full rounded-xl border border-[#DDD5C9] bg-[#FAF8F5] px-3 py-2 text-sm font-semibold"
-            />
-          </div>
-        </div>
+        )}
       </section>
 
-      {/* 3. Backup & Updates */}
+      {/* 3. Backup, Changelog & Updates */}
       <section className="bg-white border border-[#EAE4DC] rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="space-y-2">
           <div className="text-sm font-bold text-[#1F1D1B]">Резервная копия на устройство</div>
@@ -355,6 +536,7 @@ export function SettingsView({
           </div>
         </div>
 
+        {/* Update Changelog right ABOVE Check Updates button */}
         <div className="pt-3 border-t border-[#F0EAE2] space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-bold text-[#1F1D1B]">
@@ -367,6 +549,39 @@ export function SettingsView({
               </span>
             )}
           </div>
+
+          <div className="rounded-xl border border-[#EAE4DC] bg-[#FAF8F5] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowChangelog((v) => !v)}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-[#1F1D1B] hover:bg-[#F3ECE3]/60 transition"
+            >
+              <span className="flex items-center gap-1.5">
+                <History className="w-4 h-4 text-[#4B6B58]" />
+                История обновлений и изменений
+              </span>
+              {showChangelog ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+
+            {showChangelog && (
+              <div className="px-3.5 pb-3.5 pt-1 space-y-3 border-t border-[#EAE4DC] max-h-64 overflow-y-auto">
+                {APP_CHANGELOG.map((entry) => (
+                  <div key={entry.version} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-[#C85A3F]">v{entry.version}</span>
+                      <span className="text-[11px] text-[#7B746B]">{entry.date}</span>
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5 text-xs text-[#3F3A35]">
+                      {entry.changes.map((c, idx) => (
+                        <li key={idx}>{c}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <button
             onClick={onCheckUpdates}
             disabled={checkingUpdate}

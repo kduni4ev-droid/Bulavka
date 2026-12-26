@@ -25,10 +25,10 @@ import { FIREBASE_CONFIG, isFirebaseConfigured } from '../config/firebaseConfig'
 import type {
   CommunityReview,
   MachineSpec,
+  MeasurementProfile,
   SewingProject,
   StashItem,
   UserMachine,
-  UserMeasurements,
 } from '../types';
 
 export interface CloudUserData {
@@ -36,7 +36,8 @@ export interface CloudUserData {
   customMachines: MachineSpec[];
   stash: StashItem[];
   projects: SewingProject[];
-  measurements: UserMeasurements;
+  measurementProfiles: MeasurementProfile[];
+  activeProfileId: string | null;
   updatedAt: string;
 }
 

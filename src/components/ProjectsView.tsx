@@ -20,7 +20,13 @@ interface ProjectsViewProps {
   projects: SewingProject[];
   setProjects: React.Dispatch<React.SetStateAction<SewingProject[]>>;
   stash: StashItem[];
-  onOpenPdfInProjector: (name: string, bytes: Uint8Array, openPrint?: boolean) => void;
+  onOpenPdfInProjector: (
+    name: string,
+    bytes: Uint8Array,
+    openPrint?: boolean,
+    fitScaleX?: number,
+    fitScaleY?: number
+  ) => void;
 }
 
 export function ProjectsView({
@@ -107,8 +113,20 @@ export function ProjectsView({
     if (!project.pdfStorageId) return;
     const saved = await loadPdfFromStore(project.pdfStorageId);
     if (saved) {
-      onOpenPdfInProjector(saved.name, saved.bytes, openPrint);
+      onOpenPdfInProjector(
+        saved.name,
+        saved.bytes,
+        openPrint,
+        project.fitScaleX || 100,
+        project.fitScaleY || 100
+      );
     }
+  };
+
+  const updateProjectFitScale = (projectId: string, axis: 'fitScaleX' | 'fitScaleY', val: number) => {
+    setProjects((prev) =>
+      prev.map((p) => (p.id === projectId ? { ...p, [axis]: val } : p))
+    );
   };
 
   const handleAttachPdfToProject = async (
@@ -314,15 +332,61 @@ export function ProjectsView({
                 </button>
               </div>
 
-              {/* Saved PDF pattern block inside Project */}
+              {/* Saved PDF pattern & real X/Y fit sliders inside Project */}
               {activeProject.pdfStorageId ? (
-                <div className="rounded-xl bg-[#4B6B58]/10 border border-[#4B6B58]/30 p-3.5 space-y-2.5">
+                <div className="rounded-xl bg-[#4B6B58]/10 border border-[#4B6B58]/30 p-3.5 space-y-3">
                   <div className="flex items-center gap-2 text-xs font-bold text-[#2E4839]">
                     <FileText className="w-4 h-4 shrink-0" />
                     <span className="truncate">
                       Выкройка сохранена: {activeProject.pdfFileName || 'pattern.pdf'}
                     </span>
                   </div>
+
+                  {/* Real X / Y pattern fit adjustment right inside the Project */}
+                  <div className="bg-white/80 rounded-xl p-3 space-y-2 border border-[#4B6B58]/20">
+                    <div className="text-[11px] font-bold text-[#1F1D1B]">
+                      Подгонка выкройки PDF (применяется к Проектору и печати A4)
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#4A453F]">Ширина (X — размер/обхваты)</span>
+                        <span className="font-mono font-bold text-[#C85A3F]">
+                          {activeProject.fitScaleX || 100}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="80"
+                        max="120"
+                        step="0.5"
+                        value={activeProject.fitScaleX || 100}
+                        onChange={(e) =>
+                          updateProjectFitScale(activeProject.id, 'fitScaleX', Number(e.target.value))
+                        }
+                        className="w-full accent-[#C85A3F]"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[#4A453F]">Длина (Y — рост)</span>
+                        <span className="font-mono font-bold text-[#4B6B58]">
+                          {activeProject.fitScaleY || 100}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="80"
+                        max="120"
+                        step="0.5"
+                        value={activeProject.fitScaleY || 100}
+                        onChange={(e) =>
+                          updateProjectFitScale(activeProject.id, 'fitScaleY', Number(e.target.value))
+                        }
+                        className="w-full accent-[#4B6B58]"
+                      />
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"

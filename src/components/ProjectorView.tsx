@@ -29,7 +29,13 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 const MAX_CANVAS_PX = 3200;
 
 interface ProjectorViewProps {
-  externalPdf?: { name: string; bytes: Uint8Array; openPrint?: boolean } | null;
+  externalPdf?: {
+    name: string;
+    bytes: Uint8Array;
+    openPrint?: boolean;
+    fitScaleX?: number;
+    fitScaleY?: number;
+  } | null;
 }
 
 export function ProjectorView({ externalPdf }: ProjectorViewProps) {
@@ -45,9 +51,11 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
 
-  // A4 Print Tiling state
+  // A4 Print Tiling & Independent X/Y fit state
   const [showPrintPanel, setShowPrintPanel] = useState<boolean>(false);
   const [printMarginMm, setPrintMarginMm] = useState<number>(10);
+  const [fitScaleX, setFitScaleX] = useState<number>(100);
+  const [fitScaleY, setFitScaleY] = useState<number>(100);
   const [skipBlankPages, setSkipBlankPages] = useState<boolean>(true);
   const [tilingPlan, setTilingPlan] = useState<TilingPlan | null>(null);
   const [generatingPrintPdf, setGeneratingPrintPdf] = useState<boolean>(false);
@@ -73,21 +81,23 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
   const dragStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
 
   const applyGpuTransform = useCallback(
-    (sPercent: number, rot: number, mir: boolean) => {
+    (sPercent: number, rot: number, mir: boolean, sxPct = fitScaleX, syPct = fitScaleY) => {
       const el = stageRef.current;
       if (!el) return;
-      const cssScale = (sPercent / 100) / baseRenderFactorRef.current;
+      const base = (sPercent / 100) / baseRenderFactorRef.current;
+      const sx = base * (sxPct / 100);
+      const sy = base * (syPct / 100);
       el.style.transform = `translate3d(${panRef.current.x}px, ${panRef.current.y}px, 0) scale(${
-        mir ? -cssScale : cssScale
-      }, ${cssScale}) rotate(${rot}deg)`;
+        mir ? -sx : sx
+      }, ${sy}) rotate(${rot}deg)`;
     },
-    []
+    [fitScaleX, fitScaleY]
   );
 
   useEffect(() => {
     scaleRef.current = scalePercent;
-    applyGpuTransform(scalePercent, rotation, mirrored);
-  }, [scalePercent, rotation, mirrored, applyGpuTransform]);
+    applyGpuTransform(scalePercent, rotation, mirrored, fitScaleX, fitScaleY);
+  }, [scalePercent, rotation, mirrored, fitScaleX, fitScaleY, applyGpuTransform]);
 
   // Render PDF page OR calibration sheet ONLY when page/document changes (NOT on zoom/pan/rotate!)
   useEffect(() => {
@@ -159,7 +169,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
 
         // 96/72 = 1.3333 is 100% physical CSS size; render at up to 2x for crisp zoom, capped to prevent mobile OOM
         const rawVp = page.getViewport({ scale: 1 });
-        setTilingPlan(computeA4TilingPlan(rawVp.width, rawVp.height, printMarginMm, scaleRef.current));
+        setTilingPlan(computeA4TilingPlan(rawVp.width, rawVp.height, printMarginMm, fitScaleX, fitScaleY));
 
         const baseViewport = page.getViewport({ scale: 96 / 72 });
         const maxSide = Math.max(baseViewport.width, baseViewport.height);
@@ -216,6 +226,8 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         setFileName(externalPdf.name);
         panRef.current = { x: 0, y: 0 };
         setScalePercent(100);
+        setFitScaleX(externalPdf.fitScaleX || 100);
+        setFitScaleY(externalPdf.fitScaleY || 100);
         setRotation(0);
         if (externalPdf.openPrint) setShowPrintPanel(true);
       })
@@ -234,9 +246,9 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
     if (!pdfDoc) return;
     pdfDoc.getPage(pageNum).then((p) => {
       const vp = p.getViewport({ scale: 1 });
-      setTilingPlan(computeA4TilingPlan(vp.width, vp.height, printMarginMm, scalePercent));
+      setTilingPlan(computeA4TilingPlan(vp.width, vp.height, printMarginMm, fitScaleX, fitScaleY));
     });
-  }, [pdfDoc, pageNum, printMarginMm, scalePercent]);
+  }, [pdfDoc, pageNum, printMarginMm, fitScaleX, fitScaleY]);
 
   const handleGenerateA4Pdf = async () => {
     if (!pdfDoc) return;
@@ -248,7 +260,8 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         pdfDoc,
         pageNum,
         marginMm: printMarginMm,
-        scalePercent,
+        scaleXPercent: fitScaleX,
+        scaleYPercent: fitScaleY,
         skipBlankPages,
         onProgress: (cur, tot) => setPrintProgress(`Нарезка листа ${cur} из ${tot}…`),
       });
@@ -458,6 +471,39 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
                 Размер листа выкройки: <strong>{tilingPlan.pageWidthMm} × {tilingPlan.pageHeightMm} мм</strong> → сетка{' '}
                 <strong className="text-[#4B6B58]">{tilingPlan.cols} × {tilingPlan.rows} ({tilingPlan.totalTiles} листов A4)</strong>
               </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-[#FAF8F5] rounded-xl p-3 border border-[#EAE4DC]">
+            <div>
+              <div className="flex justify-between mb-1">
+                <span className="text-[#4A453F] font-medium">Подгонка ширины (X)</span>
+                <span className="font-mono font-bold text-[#C85A3F]">{fitScaleX}%</span>
+              </div>
+              <input
+                type="range"
+                min="80"
+                max="120"
+                step="0.5"
+                value={fitScaleX}
+                onChange={(e) => setFitScaleX(Number(e.target.value))}
+                className="w-full accent-[#C85A3F]"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between mb-1">
+                <span className="text-[#4A453F] font-medium">Подгонка длины/роста (Y)</span>
+                <span className="font-mono font-bold text-[#4B6B58]">{fitScaleY}%</span>
+              </div>
+              <input
+                type="range"
+                min="80"
+                max="120"
+                step="0.5"
+                value={fitScaleY}
+                onChange={(e) => setFitScaleY(Number(e.target.value))}
+                className="w-full accent-[#4B6B58]"
+              />
             </div>
           </div>
 

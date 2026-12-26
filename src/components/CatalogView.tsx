@@ -15,6 +15,9 @@ import {
   Globe,
   Compass,
   Download,
+  ChevronLeft,
+  ChevronRight,
+  Maximize2,
 } from 'lucide-react';
 import bundledData from '../data/parsedPatterns.json';
 import { BasePatternBuilder } from './BasePatternBuilder';
@@ -153,6 +156,9 @@ export function CatalogView({
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
 
   const [selectedPattern, setSelectedPattern] = useState<ParsedPattern | null>(null);
+  const [photoIndex, setPhotoIndex] = useState<number>(0);
+  const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
+  const [touchStartX, setTouchStartX] = useState<number | null>(null);
   const [fitScaleX, setFitScaleX] = useState<number>(100);
   const [fitScaleY, setFitScaleY] = useState<number>(100);
   const [refreshing, setRefreshing] = useState(false);
@@ -161,9 +167,43 @@ export function CatalogView({
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [pdfError, setPdfError] = useState('');
 
-  // Register Android back handler to close open pattern modal first
+  const selectedImages = useMemo(() => {
+    if (!selectedPattern) return [];
+    if (selectedPattern.images && selectedPattern.images.length > 0) {
+      return selectedPattern.images;
+    }
+    return selectedPattern.imageUrl ? [selectedPattern.imageUrl] : [];
+  }, [selectedPattern]);
+
+  const nextPhoto = () => {
+    if (selectedImages.length <= 1) return;
+    setPhotoIndex((i) => (i + 1) % selectedImages.length);
+  };
+
+  const prevPhoto = () => {
+    if (selectedImages.length <= 1) return;
+    setPhotoIndex((i) => (i - 1 + selectedImages.length) % selectedImages.length);
+  };
+
+  const handleSwipeStart = (e: React.TouchEvent) => {
+    setTouchStartX(e.touches[0].clientX);
+  };
+
+  const handleSwipeEnd = (e: React.TouchEvent) => {
+    if (touchStartX === null) return;
+    const dx = e.changedTouches[0].clientX - touchStartX;
+    setTouchStartX(null);
+    if (Math.abs(dx) > 40) {
+      if (dx < 0) nextPhoto();
+      else prevPhoto();
+    }
+  };
+
+  // Register Android back handler to close Lightbox first, then pattern modal
   const openPatternModal = (p: ParsedPattern) => {
     setSelectedPattern(p);
+    setPhotoIndex(0);
+    setLightboxOpen(false);
     setPdfError('');
     if (activeProfile) {
       const baseH = p.baseHeightCm || 168;
@@ -175,13 +215,18 @@ export function CatalogView({
       setFitScaleY(100);
     }
     registerBackHandler(() => {
-      setSelectedPattern(null);
-      registerBackHandler(null);
+      setLightboxOpen((isLb) => {
+        if (isLb) return false;
+        setSelectedPattern(null);
+        registerBackHandler(null);
+        return false;
+      });
       return true;
     });
   };
 
   const closePatternModal = () => {
+    setLightboxOpen(false);
     setSelectedPattern(null);
     registerBackHandler(null);
   };
@@ -729,22 +774,89 @@ export function CatalogView({
             onClick={(e) => e.stopPropagation()}
             className="bg-white border border-[#EAE4DC] rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto shadow-xl"
           >
-            {selectedPattern.imageUrl && (
-              <div className="relative h-52 sm:h-60 bg-[#F3ECE3]">
+            {selectedImages.length > 0 && (
+              <div
+                onTouchStart={handleSwipeStart}
+                onTouchEnd={handleSwipeEnd}
+                className="relative h-64 sm:h-72 bg-[#1F1D1B] select-none"
+              >
                 <img
-                  src={selectedPattern.imageUrl}
+                  src={selectedImages[photoIndex] || selectedImages[0]}
                   alt={selectedPattern.title}
-                  className="w-full h-full object-cover object-top"
+                  onClick={() => setLightboxOpen(true)}
+                  className="w-full h-full object-contain cursor-zoom-in"
                 />
+
+                {/* Close modal */}
                 <button
                   onClick={closePatternModal}
-                  className="absolute top-3 right-3 p-2 rounded-full bg-black/55 text-white hover:bg-black/75 transition"
+                  className="absolute top-3 right-3 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 transition"
                 >
                   <X className="w-4 h-4" />
                 </button>
-                <span className="absolute bottom-3 left-3 px-2.5 py-1 rounded-full bg-black/65 text-white text-xs font-medium">
-                  {selectedPattern.sourceName}
-                </span>
+
+                {/* Open Fullscreen Lightbox */}
+                <button
+                  type="button"
+                  onClick={() => setLightboxOpen(true)}
+                  className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-black/60 text-white text-[11px] font-medium hover:bg-black/80 transition"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  Открыть фото
+                </button>
+
+                {/* Prev / Next arrows when multiple photos */}
+                {selectedImages.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        prevPhoto();
+                      }}
+                      className="absolute left-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/55 text-white hover:bg-black/80 transition"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        nextPhoto();
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/55 text-white hover:bg-black/80 transition"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </>
+                )}
+
+                {/* Bottom overlay: source + photo counter + dots */}
+                <div className="absolute bottom-2.5 inset-x-3 flex items-center justify-between gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full bg-black/65 text-white text-[11px] font-medium">
+                    {selectedPattern.sourceName}
+                  </span>
+                  {selectedImages.length > 1 && (
+                    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/65">
+                      {selectedImages.map((_, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPhotoIndex(idx);
+                          }}
+                          className={`h-1.5 rounded-full transition-all ${
+                            idx === photoIndex ? 'w-4 bg-white' : 'w-1.5 bg-white/45'
+                          }`}
+                        />
+                      ))}
+                      <span className="text-[10px] text-white font-semibold ml-1">
+                        {photoIndex + 1}/{selectedImages.length}
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -765,6 +877,20 @@ export function CatalogView({
                   <h2 className="text-lg font-bold text-[#1F1D1B] leading-snug">
                     {selectedPattern.title}
                   </h2>
+                  {selectedPattern.excerpt && (
+                    <p className="text-xs text-[#6E675F] mt-1.5 leading-relaxed">
+                      {selectedPattern.excerpt}
+                    </p>
+                  )}
+                  <a
+                    href={selectedPattern.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#C85A3F] hover:underline mt-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Открыть описание и мастер-класс на сайте
+                  </a>
                 </div>
                 {!selectedPattern.imageUrl && (
                   <button
@@ -959,6 +1085,78 @@ export function CatalogView({
             </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Fullscreen Photo Lightbox (swipeable, full uncropped view) */}
+      {lightboxOpen && selectedImages.length > 0 && (
+        <div
+          onClick={() => setLightboxOpen(false)}
+          onTouchStart={handleSwipeStart}
+          onTouchEnd={handleSwipeEnd}
+          className="fixed inset-0 z-[60] bg-black/95 flex flex-col items-center justify-center p-3 select-none"
+        >
+          <div className="absolute top-4 inset-x-4 flex items-center justify-between text-white z-10">
+            <span className="text-xs font-semibold px-3 py-1 rounded-full bg-white/15">
+              Фото {photoIndex + 1} из {selectedImages.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => setLightboxOpen(false)}
+              className="p-2 rounded-full bg-white/15 hover:bg-white/25 transition"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <img
+            src={selectedImages[photoIndex] || selectedImages[0]}
+            alt={selectedPattern?.title || 'Фото выкройки'}
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[82vh] object-contain rounded-lg"
+          />
+
+          {selectedImages.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  prevPhoto();
+                }}
+                className="absolute left-3 top-1/2 -translate-y-1/2 p-3 rounded-full bg-white/15 text-white hover:bg-white/30"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  nextPhoto();
+                }}
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-3 rounded-full bg-white/15 text-white hover:bg-white/30"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+              <div className="mt-4 flex gap-2 overflow-x-auto max-w-full px-2">
+                {selectedImages.map((imgUrl, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPhotoIndex(idx);
+                    }}
+                    className={`w-12 h-12 rounded-lg overflow-hidden border-2 shrink-0 transition ${
+                      idx === photoIndex ? 'border-[#C85A3F] scale-105' : 'border-white/25 opacity-60'
+                    }`}
+                  >
+                    <img src={imgUrl} alt="" className="w-full h-full object-cover" />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

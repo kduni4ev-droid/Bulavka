@@ -143,6 +143,7 @@ export interface ParsedPattern {
   sourceUrl: string;
   pdfUrl?: string;
   imageUrl: string;
+  images?: string[];
   language: 'ru' | 'en';
   sizeRange: string;
   baseHeightCm: number;

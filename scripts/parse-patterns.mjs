@@ -89,6 +89,26 @@ function extractDirectPdfUrl(html = '') {
   return undefined;
 }
 
+function extractGalleryImages(html = '', featuredUrl = '', maxCount = 6) {
+  const seen = new Set();
+  const list = [];
+  const pushIfValid = (u) => {
+    if (!u || seen.has(u)) return;
+    if (/gravatar|emoji|icon|logo|badge|avatar|pixel|1x1|pinterest|facebook|twitter|svg$/i.test(u)) return;
+    if (!/^https?:\/\//i.test(u)) return;
+    seen.add(u);
+    list.push(u);
+  };
+  pushIfValid(featuredUrl);
+
+  const imgRe = /<img[^>]+(?:data-lazy-src|data-src|src)="(https?:\/\/[^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/gi;
+  let m;
+  while ((m = imgRe.exec(html)) !== null && list.length < maxCount) {
+    pushIfValid(m[1]);
+  }
+  return list;
+}
+
 const PATTERN_FILTER_RE =
   /pattern|dress|skirt|blouse|shirt|top|pants|shorts|jacket|coat|hoodie|sweatshirt|tee|t-shirt|tunic|romper|jumpsuit|legging|cardigan|bag|tote|pouch|apron|hat|beanie|quilt|wallet|backpack|pajama|vest|kimono|blanket|pillow/i;
 const EXCLUDE_RE =
@@ -129,9 +149,11 @@ async function fetchWpSource({
         const contentHtml = p.content?.rendered || '';
         const pdfUrl = extractDirectPdfUrl(contentHtml);
         const imageUrl =
-          p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
+          p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.large?.source_url ||
           p._embedded?.['wp:featuredmedia']?.[0]?.source_url ||
+          p._embedded?.['wp:featuredmedia']?.[0]?.media_details?.sizes?.medium?.source_url ||
           '';
+        const images = extractGalleryImages(contentHtml, imageUrl, 6);
 
         const meta = classifyPattern(title, excerpt, defaultAudience);
         collected.push({
@@ -142,7 +164,8 @@ async function fetchWpSource({
           sourceName: name,
           sourceUrl: p.link,
           pdfUrl,
-          imageUrl,
+          imageUrl: images[0] || imageUrl,
+          images,
           language: 'ru',
           sizeRange,
           baseHeightCm,
@@ -422,8 +445,36 @@ async function main() {
   // Put direct-PDF patterns first so 1-tap automated downloads are front and center!
   uniqueList.sort((a, b) => (b.pdfUrl ? 1 : 0) - (a.pdfUrl ? 1 : 0));
 
-  console.log(`Translating ${uniqueList.length} patterns to Russian...`);
-  await translateTitlesToRussian(uniqueList);
+  // Reuse existing Russian translations so we only translate brand-new items!
+  const existingRu = new Map();
+  try {
+    const prevRaw = await fs.readFile(path.resolve('src/data/parsedPatterns.json'), 'utf-8');
+    const prevJson = JSON.parse(prevRaw);
+    for (const p of prevJson.patterns || []) {
+      if (p.id && p.title && /[а-яё]/i.test(p.title)) {
+        existingRu.set(p.id, p.title);
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  const toTranslate = [];
+  for (const item of uniqueList) {
+    const cached = existingRu.get(item.id);
+    if (cached) {
+      item.title = cached;
+    } else {
+      toTranslate.push(item);
+    }
+  }
+
+  if (toTranslate.length > 0) {
+    console.log(`Translating ${toTranslate.length} new patterns to Russian (${existingRu.size} reused from cache)...`);
+    await translateTitlesToRussian(toTranslate);
+  } else {
+    console.log(`✓ Reused all ${uniqueList.length} Russian translations from cache`);
+  }
 
   const directCount = uniqueList.filter((p) => p.pdfUrl).length;
   const payload = {

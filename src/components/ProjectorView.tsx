@@ -29,6 +29,12 @@ import { computeA4TilingPlan, generateA4TiledPdf, type TilingPlan } from '../ser
 import { AppUpdater } from '../services/updater';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { getFitRiskAssessment } from '../utils/fitRisk';
+import {
+  analyzeMultiPagePdf,
+  assemblePagesToSinglePdf,
+  type SheetAssemblyPlan,
+} from '../utils/pdfSheetAssembler';
+import { PdfSheetAssemblerModal } from './PdfSheetAssemblerModal';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
@@ -57,9 +63,10 @@ interface ProjectorViewProps {
     fitScaleX?: number;
     fitScaleY?: number;
   } | null;
+  onOpenAssembledInEditor?: (name: string, bytes: Uint8Array) => void;
 }
 
-export function ProjectorView({ externalPdf }: ProjectorViewProps) {
+export function ProjectorView({ externalPdf, onOpenAssembledInEditor }: ProjectorViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -88,6 +95,12 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
   const [ocgLayers, setOcgLayers] = useState<OcgLayerItem[]>([]);
   const [showLayersPanel, setShowLayersPanel] = useState<boolean>(false);
   const [ocgRevision, setOcgRevision] = useState<number>(0);
+
+  // Multi-page PDF Sheet Assembler state
+  const [sourcePdfBytes, setSourcePdfBytes] = useState<Uint8Array | null>(null);
+  const [assemblyPlan, setAssemblyPlan] = useState<SheetAssemblyPlan | null>(null);
+  const [showAssemblerModal, setShowAssemblerModal] = useState<boolean>(false);
+  const [autoAssembling, setAutoAssembling] = useState<boolean>(false);
 
   // Calibration presets
   const [presets, setPresets] = useLocalStorage<CalibrationPreset[]>(
@@ -395,15 +408,19 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
     if (!externalPdf) return;
     let cancelled = false;
     const copy = new Uint8Array(externalPdf.bytes);
+    const savedCopy = new Uint8Array(externalPdf.bytes);
     Promise.resolve()
       .then(() => {
         if (cancelled) return null;
         setError('');
         setLoading(true);
         setShowCalibration(false);
+        setAssemblyPlan(null);
+        setShowAssemblerModal(false);
+        setSourcePdfBytes(savedCopy);
         return pdfjsLib.getDocument({ data: copy }).promise;
       })
-      .then((doc) => {
+      .then(async (doc) => {
         if (cancelled || !doc) return;
         setPdfDoc(doc);
         setNumPages(doc.numPages);
@@ -415,6 +432,10 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         setFitScaleY(externalPdf.fitScaleY || 100);
         setRotation(0);
         if (externalPdf.openPrint) setShowPrintPanel(true);
+        if (doc.numPages > 1) {
+          const { plan } = await analyzeMultiPagePdf(doc);
+          if (!cancelled) setAssemblyPlan(plan);
+        }
       })
       .catch(() => {
         if (!cancelled) setError('Не удалось открыть скачанный PDF-файл.');
@@ -504,7 +525,11 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
 
     try {
       const arrayBuffer = await file.arrayBuffer();
-      const doc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      const rawBytes = new Uint8Array(arrayBuffer);
+      const savedBytes = new Uint8Array(rawBytes);
+      const doc = await pdfjsLib.getDocument({ data: rawBytes }).promise;
+      setSourcePdfBytes(savedBytes);
+      setAssemblyPlan(null);
       setPdfDoc(doc);
       setNumPages(doc.numPages);
       setPageNum(1);
@@ -512,6 +537,13 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
       panRef.current = { x: 0, y: 0 };
       setScalePercent(100);
       setRotation(0);
+      if (doc.numPages > 1) {
+        const { plan } = await analyzeMultiPagePdf(doc);
+        setAssemblyPlan(plan);
+        if (plan.autoConfidence === 'low') {
+          setShowAssemblerModal(true);
+        }
+      }
     } catch (err) {
       setError('Ошибка чтения PDF. Убедитесь, что файл не повреждён и не защищён паролем.');
       console.error(err);
@@ -775,6 +807,60 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
                 {layer.name}
               </label>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Multi-page PDF Sheet Assembly Banner */}
+      {pdfDoc && numPages > 1 && sourcePdfBytes && assemblyPlan && (
+        <div
+          className={`rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-2.5 text-xs ${
+            assemblyPlan.autoConfidence === 'high'
+              ? 'bg-[#4B6B58]/10 border-[#4B6B58]/35 text-[#1F1D1B]'
+              : 'bg-amber-50 border-amber-300 text-amber-950'
+          }`}
+        >
+          <div className="space-y-0.5 flex-1 min-w-[200px]">
+            <div className="font-bold">
+              Многостраничный PDF ({numPages} листов) — можно склеить в 1 общую выкройку
+            </div>
+            <div className="opacity-85">{assemblyPlan.reason}</div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {assemblyPlan.autoConfidence === 'high' && (
+              <button
+                disabled={autoAssembling}
+                onClick={async () => {
+                  setAutoAssembling(true);
+                  try {
+                    const assembled = await assemblePagesToSinglePdf(sourcePdfBytes, assemblyPlan);
+                    const nextCopy = new Uint8Array(assembled);
+                    const nextDoc = await pdfjsLib.getDocument({ data: nextCopy }).promise;
+                    setSourcePdfBytes(assembled);
+                    setPdfDoc(nextDoc);
+                    setNumPages(nextDoc.numPages);
+                    setPageNum(1);
+                    setFileName(`${fileName.replace(/\.pdf$/i, '')}-assembled.pdf`);
+                    setAssemblyPlan(null);
+                  } catch {
+                    setShowAssemblerModal(true);
+                  } finally {
+                    setAutoAssembling(false);
+                  }
+                }}
+                className="px-3 py-2 rounded-xl bg-[#4B6B58] text-white font-semibold disabled:opacity-50"
+              >
+                {autoAssembling ? 'Склейка…' : 'Собрать автоматически'}
+              </button>
+            )}
+            <button
+              onClick={() => setShowAssemblerModal(true)}
+              className="px-3 py-2 rounded-xl bg-[#C85A3F] text-white font-semibold"
+            >
+              {assemblyPlan.autoConfidence === 'high'
+                ? 'Поправить раскладку вручную'
+                : 'Открыть макет и собрать вручную'}
+            </button>
           </div>
         </div>
       )}
@@ -1090,6 +1176,30 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
           </div>
         </div>
       </div>
+
+      {/* Interactive Multi-Page PDF Sheet Assembler Modal */}
+      {showAssemblerModal && pdfDoc && sourcePdfBytes && assemblyPlan && (
+        <PdfSheetAssemblerModal
+          pdfDoc={pdfDoc}
+          sourcePdfBytes={sourcePdfBytes}
+          fileName={fileName || 'pattern.pdf'}
+          initialPlan={assemblyPlan}
+          onClose={() => setShowAssemblerModal(false)}
+          onAssembledToProjector={async (assembledName, assembledBytes) => {
+            const copy = new Uint8Array(assembledBytes);
+            const nextDoc = await pdfjsLib.getDocument({ data: copy }).promise;
+            setSourcePdfBytes(assembledBytes);
+            setPdfDoc(nextDoc);
+            setNumPages(nextDoc.numPages);
+            setPageNum(1);
+            setFileName(assembledName);
+            setAssemblyPlan(null);
+            panRef.current = { x: 0, y: 0 };
+            setScalePercent(100);
+          }}
+          onAssembledToEditor={onOpenAssembledInEditor}
+        />
+      )}
     </div>
   );
 }

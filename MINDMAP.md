@@ -1,4 +1,4 @@
-# Bulavka (Булавка) — Архитектурная Mindmap (v1.3.0)
+# Bulavka (Булавка) — Архитектурная Mindmap (v1.3.1)
 
 > **Назначение файла:** компактная карта проекта для быстрой навигации и экономии токенов в новых сессиях. Прочитайте этот файл вместо сканирования всей кодовой базы.
 
@@ -80,6 +80,7 @@ flowchart TD
 | `JournalView.tsx` | 522 | Живой поиск статей (Wikipedia RU/EN + WordPress API блогов) + личный блог/влог (фото + ссылка на видео + Firestore) |
 | `StashView.tsx` | 364 | Склад тканей «Анти-хомяк», фото, декатировка, бейдж «Лоскут», подсказки изделий по метражу |
 | `UpdateModal.tsx` | 172 | Модалка обновления APK с прогресс-баром 0–100% (lazy) |
+| `PdfSheetAssemblerModal.tsx` | 355 | Интерактивный макет склейки многостраничных PDF: миниатюры, drag-and-drop / tap-to-swap, поворот 90°, скрытие инструкций, обрезка полей склейки |
 | `StoredImage.tsx` | 35 | Асинхронный рендер фото из `Filesystem` / `IndexedDB` с fallback на legacy `photoDataUrl` |
 
 ### Ядро, сервисы и утилиты (`src/services/`, `src/utils/`, `src/types/`)
@@ -90,6 +91,7 @@ flowchart TD
 | `src/utils/patternGeometry.ts` | Флаттенинг Безье, длина дуги в мм, `offsetClosedPathMm` (Clipper2), экспорт `PatternDocument → PDF 1:1` и `SVG` |
 | `src/utils/pdfVectorParser.ts` | Парсер `page.getOperatorList()` (PDF → mm + OCG + авто-векторизация сканов) + `chainStitchPaths (0.25 мм)` + полный импорт SVG |
 | `src/utils/patternFormatParsers.ts` | Парсеры AutoCAD DXF, плоттерного PLT/HPGL, авто-векторизатор растра/фото (Marching Squares + RDP) и экспорт в DXF |
+| `src/utils/pdfSheetAssembler.ts` | Авто-распознавание сетки многостраничных PDF (A1/B1/1-1) + рендер миниатюр + векторная 1:1 склейка листов через `pdf-lib` |
 | `src/utils/fitRisk.ts` | Цветовая индикация риска масштабирования X%/Y% (`≤4%` зелёный, `≤7%` жёлтый, `>7%` красный) |
 | `src/services/pdfTiler.ts` | Нарезка PDF на A4 (1:1): 1-й лист — карта склейки `A1/A2/B1...`, угловые метки, пропуск пустых, квадрат `50×50 мм` |
 | `src/services/pdfStore.ts` | Гибридное бинарное хранилище PDF и фото (Склад + Блог): `@capacitor/filesystem` (Android) / `IndexedDB` (Web) + статистика и очистка кэша |

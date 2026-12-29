@@ -167,7 +167,7 @@ export default function App() {
   const skipNextCloudSaveRef = useRef(false);
 
   // Auto-updater & PDF/Vector state
-  const [appVersion, setAppVersion] = useState<string>('1.3.0');
+  const [appVersion, setAppVersion] = useState<string>('1.3.1');
   const [projectorMode, setProjectorMode] = useState<'projector' | 'editor'>('projector');
   const [editorDocument, setEditorDocument] = useState<PatternDocument | null>(null);
   const [externalPdf, setExternalPdf] = useState<{
@@ -536,9 +536,9 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 min-w-0 w-full overflow-x-hidden md:pl-64 pb-24 md:pb-8">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-7">
-          {/* Mobile Mode Switcher: Шитьё / Вязание */}
-          <div className="md:hidden mb-4 grid grid-cols-2 gap-1 bg-[#EFEAE2] p-1 rounded-xl">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-[calc(env(safe-area-inset-top,0px)+2.75rem)] pb-4 sm:py-7 md:pt-7">
+          {/* Mobile Mode Switcher: Шитьё / Вязание (safely below Android status bar) */}
+          <div className="md:hidden mb-4 grid grid-cols-2 gap-1 bg-[#EFEAE2] p-1 rounded-xl shadow-2xs">
             <button
               onClick={() => setAppMode('sewing')}
               className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${
@@ -633,7 +633,14 @@ export default function App() {
               </div>
 
               {projectorMode === 'projector' ? (
-                <ProjectorView externalPdf={externalPdf} />
+                <ProjectorView
+                  externalPdf={externalPdf}
+                  onOpenAssembledInEditor={(name, bytes) => {
+                    setExternalPdf({ name, bytes, openPrint: false, fitScaleX: 100, fitScaleY: 100 });
+                    setEditorDocument(null);
+                    setProjectorMode('editor');
+                  }}
+                />
               ) : (
                 <VectorEditorView
                   initialPdfBytes={externalPdf?.bytes}

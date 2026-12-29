@@ -31,6 +31,12 @@ import {
   offsetClosedPathMm,
   patternDocumentToSvgString,
 } from '../utils/patternGeometry';
+import {
+  analyzeMultiPagePdf,
+  assemblePagesToSinglePdf,
+  type SheetAssemblyPlan,
+} from '../utils/pdfSheetAssembler';
+import { PdfSheetAssemblerModal } from './PdfSheetAssemblerModal';
 
 interface VectorEditorViewProps {
   initialPdfBytes?: Uint8Array | null;
@@ -140,6 +146,13 @@ export function VectorEditorView({
   const [error, setError] = useState('');
   const [scalePctX, setScalePctX] = useState<number>(100);
   const [scalePctY, setScalePctY] = useState<number>(100);
+
+  // Multi-page PDF Sheet Assembler state
+  const [multiPdfDoc, setMultiPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [multiPdfBytes, setMultiPdfBytes] = useState<Uint8Array | null>(null);
+  const [multiPdfName, setMultiPdfName] = useState<string>('');
+  const [multiPlan, setMultiPlan] = useState<SheetAssemblyPlan | null>(null);
+  const [showAssembler, setShowAssembler] = useState<boolean>(false);
 
   // Tool & visibility filter state
   const [tool, setTool] = useState<EditorTool>('pan');
@@ -389,8 +402,33 @@ export function VectorEditorView({
         parsed = await vectorizeImageFileToPatternDocument(file, 400);
       } else {
         const buf = await file.arrayBuffer();
-        const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
-        parsed = await parsePdfPageToPatternDocument(pdf, 1, file.name.replace(/\.pdf$/i, ''));
+        const rawBytes = new Uint8Array(buf);
+        const savedBytes = new Uint8Array(rawBytes);
+        const pdf = await pdfjsLib.getDocument({ data: rawBytes }).promise;
+        const baseName = file.name.replace(/\.pdf$/i, '');
+
+        if (pdf.numPages > 1) {
+          const { plan } = await analyzeMultiPagePdf(pdf);
+          setMultiPdfDoc(pdf);
+          setMultiPdfBytes(savedBytes);
+          setMultiPdfName(file.name);
+          setMultiPlan(plan);
+
+          if (plan.autoConfidence === 'high') {
+            const assembledBytes = await assemblePagesToSinglePdf(savedBytes, plan);
+            const assembledPdf = await pdfjsLib.getDocument({ data: new Uint8Array(assembledBytes) }).promise;
+            parsed = await parsePdfPageToPatternDocument(assembledPdf, 1, `${baseName} (собрано ${pdf.numPages} стр.)`);
+          } else {
+            // Cannot reliably auto-assemble -> open interactive manual sheet layout modal!
+            setShowAssembler(true);
+            parsed = await parsePdfPageToPatternDocument(pdf, 1, baseName);
+          }
+        } else {
+          setMultiPdfDoc(null);
+          setMultiPdfBytes(null);
+          setMultiPlan(null);
+          parsed = await parsePdfPageToPatternDocument(pdf, 1, baseName);
+        }
       }
       if (parsed.paths.length === 0) {
         setError('В файле не найдено контуров. Попробуйте файл с более контрастными линиями.');
@@ -616,6 +654,14 @@ export function VectorEditorView({
             />
           </label>
 
+          {multiPdfDoc && multiPlan && (
+            <button
+              onClick={() => setShowAssembler(true)}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-semibold"
+            >
+              Раскладка листов ({multiPdfDoc.numPages} стр.)
+            </button>
+          )}
           {doc && (
             <>
               <button
@@ -949,6 +995,32 @@ export function VectorEditorView({
           </>
         )}
       </div>
+
+      {showAssembler && multiPdfDoc && multiPdfBytes && multiPlan && (
+        <PdfSheetAssemblerModal
+          pdfDoc={multiPdfDoc}
+          sourcePdfBytes={multiPdfBytes}
+          fileName={multiPdfName || 'pattern.pdf'}
+          initialPlan={multiPlan}
+          onClose={() => setShowAssembler(false)}
+          onAssembledToProjector={(name, bytes) => onExportToProjector(name, bytes, false)}
+          onAssembledToEditor={async (name, bytes) => {
+            setLoading(true);
+            setError('');
+            try {
+              const assembledPdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes) }).promise;
+              const parsed = await parsePdfPageToPatternDocument(assembledPdf, 1, name.replace(/\.pdf$/i, ''));
+              setDoc(parsed);
+              setUndoStack([]);
+              camRef.current = { x: 24, y: 24, scale: Math.min(1.2, 320 / Math.max(200, parsed.widthMm)) };
+            } catch {
+              setError('Не удалось векторизовать собранный PDF.');
+            } finally {
+              setLoading(false);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

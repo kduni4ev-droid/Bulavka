@@ -3,7 +3,7 @@ import type { PluginListenerHandle } from '@capacitor/core';
 
 export const GITHUB_OWNER = 'kduni4ev-droid';
 export const GITHUB_REPO = 'Bulavka';
-export const WEB_APP_VERSION = '1.3.0';
+export const WEB_APP_VERSION = '1.3.1';
 
 const RAW_BASE = `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/main/releases`;
 const JSDELIVR_BASE = `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/releases`;

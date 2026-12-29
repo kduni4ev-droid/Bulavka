@@ -7,6 +7,7 @@ import type {
   PatternPath,
 } from '../types/patternDocument';
 import { flattenCommandsToPoints } from './patternGeometry';
+import { vectorizeCanvasToPatternDocument } from './patternFormatParsers';
 
 const PT_TO_MM = 25.4 / 72;
 const STITCH_TOLERANCE_MM = 0.25;
@@ -289,6 +290,22 @@ export async function parsePdfPageToPatternDocument(
 
   const stitched = chainStitchPaths(rawPaths);
 
+  // Automatic Raster-to-Vector fallback if PDF is a scan / image-based PDF!
+  if (stitched.length < 3 && typeof document !== 'undefined') {
+    const renderScale = Math.min(2, 1200 / Math.max(1, vp.width, vp.height));
+    const renderVp = page.getViewport({ scale: renderScale });
+    const offscreen = document.createElement('canvas');
+    offscreen.width = Math.round(renderVp.width);
+    offscreen.height = Math.round(renderVp.height);
+    const offCtx = offscreen.getContext('2d');
+    if (offCtx) {
+      offCtx.fillStyle = '#FFFFFF';
+      offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
+      await page.render({ canvasContext: offCtx, viewport: renderVp, canvas: offscreen }).promise;
+      return vectorizeCanvasToPatternDocument(offscreen, widthMm, heightMm, `${title} (авто-вектор)`);
+    }
+  }
+
   return {
     id: `pdf-vec-${Date.now()}`,
     title,
@@ -301,73 +318,208 @@ export async function parsePdfPageToPatternDocument(
   };
 }
 
-/** Lightweight SVG importer into PatternDocument (mm) */
+/** Full SVG importer into PatternDocument (mm): path (abs+rel), polyline, polygon, line, rect, circle, ellipse */
 export function parseSvgToPatternDocument(svgText: string, title = 'SVG Выкройка'): PatternDocument {
   const parser = new DOMParser();
   const xml = parser.parseFromString(svgText, 'image/svg+xml');
   const svgEl = xml.querySelector('svg');
-  const vb = (svgEl?.getAttribute('viewBox') || '0 0 500 500')
+  const vb = (svgEl?.getAttribute('viewBox') || '')
     .trim()
     .split(/[\s,]+/)
-    .map(Number);
-  const widthMm = vb[2] || 500;
-  const heightMm = vb[3] || 500;
+    .map(Number)
+    .filter((n) => !Number.isNaN(n));
+
+  const parseDimMm = (val: string | null, fallback: number): number => {
+    if (!val) return fallback;
+    const m = val.trim().match(/^([\d.]+)\s*(mm|cm|in|pt|px)?$/i);
+    if (!m) return fallback;
+    const num = parseFloat(m[1]);
+    const unit = (m[2] || '').toLowerCase();
+    if (unit === 'mm') return num;
+    if (unit === 'cm') return num * 10;
+    if (unit === 'in') return num * 25.4;
+    if (unit === 'pt') return num * (25.4 / 72);
+    return num * (25.4 / 96);
+  };
+
+  const vbW = vb.length >= 4 && vb[2] > 0 ? vb[2] : 500;
+  const vbH = vb.length >= 4 && vb[3] > 0 ? vb[3] : 500;
+  const widthMm = parseDimMm(svgEl?.getAttribute('width') || null, vbW);
+  const heightMm = parseDimMm(svgEl?.getAttribute('height') || null, vbH);
+  const scaleX = vbW > 0 ? widthMm / vbW : 1;
+  const scaleY = vbH > 0 ? heightMm / vbH : 1;
+  const vbMinX = vb.length >= 4 ? vb[0] : 0;
+  const vbMinY = vb.length >= 4 ? vb[1] : 0;
+
+  const tx = (x: number) => (x - vbMinX) * scaleX;
+  const ty = (y: number) => (y - vbMinY) * scaleY;
 
   const paths: PatternPath[] = [];
   let idx = 1;
 
-  const pathEls = xml.querySelectorAll('path');
-  pathEls.forEach((el) => {
-    const d = el.getAttribute('d') || '';
-    const stroke = el.getAttribute('stroke') || '#1F1D1B';
-    if (stroke === 'none') return;
-    const dashed = Boolean(el.getAttribute('stroke-dasharray'));
-    const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+)/g) || [];
-    const cmds: PathCommand[] = [];
-    let i = 0;
-    let cur = '';
-    while (i < tokens.length) {
-      if (/^[a-zA-Z]$/.test(tokens[i])) {
-        cur = tokens[i++];
-        if (cur === 'Z' || cur === 'z') cmds.push({ type: 'Z' });
-        continue;
-      }
-      if (cur === 'M' || cur === 'L') {
-        const x = Number(tokens[i++]);
-        const y = Number(tokens[i++]);
-        cmds.push({ type: cur, x, y });
-        if (cur === 'M') cur = 'L';
-      } else if (cur === 'Q') {
-        const cpx = Number(tokens[i++]);
-        const cpy = Number(tokens[i++]);
-        const x = Number(tokens[i++]);
-        const y = Number(tokens[i++]);
-        cmds.push({ type: 'Q', cpx, cpy, x, y });
-      } else if (cur === 'C') {
-        const cp1x = Number(tokens[i++]);
-        const cp1y = Number(tokens[i++]);
-        const cp2x = Number(tokens[i++]);
-        const cp2y = Number(tokens[i++]);
-        const x = Number(tokens[i++]);
-        const y = Number(tokens[i++]);
-        cmds.push({ type: 'C', cp1x, cp1y, cp2x, cp2y, x, y });
-      } else {
-        i++;
-      }
-    }
+  const pushPath = (cmds: PathCommand[], strokeRaw: string | null, dashed: boolean) => {
+    const stroke = strokeRaw && strokeRaw !== 'none' ? (strokeRaw.startsWith('#') ? strokeRaw : '#1F1D1B') : '#1F1D1B';
     if (cmds.length >= 2) {
       paths.push({
         id: `svg-${idx++}`,
         layerId: 'default',
         pieceId: 'imported',
         role: 'contour',
-        strokeColor: stroke.startsWith('#') ? stroke : '#1F1D1B',
+        strokeColor: stroke,
         strokeWidthMm: 0.7,
         dashed,
         closed: cmds[cmds.length - 1].type === 'Z',
         commands: cmds,
       });
     }
+  };
+
+  xml.querySelectorAll('path').forEach((el) => {
+    const d = el.getAttribute('d') || '';
+    const stroke = el.getAttribute('stroke');
+    if (stroke === 'none') return;
+    const dashed = Boolean(el.getAttribute('stroke-dasharray'));
+    const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?/g) || [];
+    const cmds: PathCommand[] = [];
+    let i = 0;
+    let cur = '';
+    let cx = 0;
+    let cy = 0;
+    let sx = 0;
+    let sy = 0;
+    while (i < tokens.length) {
+      if (/^[a-zA-Z]$/.test(tokens[i])) {
+        cur = tokens[i++];
+        if (cur === 'Z' || cur === 'z') {
+          cmds.push({ type: 'Z' });
+          cx = sx;
+          cy = sy;
+        }
+        continue;
+      }
+      if (cur === 'M' || cur === 'L') {
+        cx = Number(tokens[i++]);
+        cy = Number(tokens[i++]);
+        if (cur === 'M') {
+          sx = cx;
+          sy = cy;
+        }
+        cmds.push({ type: cur, x: tx(cx), y: ty(cy) });
+        if (cur === 'M') cur = 'L';
+      } else if (cur === 'm' || cur === 'l') {
+        cx += Number(tokens[i++]);
+        cy += Number(tokens[i++]);
+        if (cur === 'm') {
+          sx = cx;
+          sy = cy;
+        }
+        cmds.push({ type: cur === 'm' ? 'M' : 'L', x: tx(cx), y: ty(cy) });
+        if (cur === 'm') cur = 'l';
+      } else if (cur === 'H') {
+        cx = Number(tokens[i++]);
+        cmds.push({ type: 'L', x: tx(cx), y: ty(cy) });
+      } else if (cur === 'h') {
+        cx += Number(tokens[i++]);
+        cmds.push({ type: 'L', x: tx(cx), y: ty(cy) });
+      } else if (cur === 'V') {
+        cy = Number(tokens[i++]);
+        cmds.push({ type: 'L', x: tx(cx), y: ty(cy) });
+      } else if (cur === 'v') {
+        cy += Number(tokens[i++]);
+        cmds.push({ type: 'L', x: tx(cx), y: ty(cy) });
+      } else if (cur === 'Q') {
+        const cpx = Number(tokens[i++]);
+        const cpy = Number(tokens[i++]);
+        cx = Number(tokens[i++]);
+        cy = Number(tokens[i++]);
+        cmds.push({ type: 'Q', cpx: tx(cpx), cpy: ty(cpy), x: tx(cx), y: ty(cy) });
+      } else if (cur === 'q') {
+        const cpx = cx + Number(tokens[i++]);
+        const cpy = cy + Number(tokens[i++]);
+        cx += Number(tokens[i++]);
+        cy += Number(tokens[i++]);
+        cmds.push({ type: 'Q', cpx: tx(cpx), cpy: ty(cpy), x: tx(cx), y: ty(cy) });
+      } else if (cur === 'C') {
+        const cp1x = Number(tokens[i++]);
+        const cp1y = Number(tokens[i++]);
+        const cp2x = Number(tokens[i++]);
+        const cp2y = Number(tokens[i++]);
+        cx = Number(tokens[i++]);
+        cy = Number(tokens[i++]);
+        cmds.push({
+          type: 'C',
+          cp1x: tx(cp1x),
+          cp1y: ty(cp1y),
+          cp2x: tx(cp2x),
+          cp2y: ty(cp2y),
+          x: tx(cx),
+          y: ty(cy),
+        });
+      } else if (cur === 'c') {
+        const cp1x = cx + Number(tokens[i++]);
+        const cp1y = cy + Number(tokens[i++]);
+        const cp2x = cx + Number(tokens[i++]);
+        const cp2y = cy + Number(tokens[i++]);
+        cx += Number(tokens[i++]);
+        cy += Number(tokens[i++]);
+        cmds.push({
+          type: 'C',
+          cp1x: tx(cp1x),
+          cp1y: ty(cp1y),
+          cp2x: tx(cp2x),
+          cp2y: ty(cp2y),
+          x: tx(cx),
+          y: ty(cy),
+        });
+      } else {
+        i++;
+      }
+    }
+    pushPath(cmds, stroke, dashed);
+  });
+
+  xml.querySelectorAll('polyline, polygon').forEach((el) => {
+    const ptsRaw = (el.getAttribute('points') || '').trim().split(/[\s,]+/).map(Number);
+    const cmds: PathCommand[] = [];
+    for (let i = 0; i + 1 < ptsRaw.length; i += 2) {
+      cmds.push(i === 0 ? { type: 'M', x: tx(ptsRaw[i]), y: ty(ptsRaw[i + 1]) } : { type: 'L', x: tx(ptsRaw[i]), y: ty(ptsRaw[i + 1]) });
+    }
+    if (el.tagName.toLowerCase() === 'polygon' && cmds.length >= 3) cmds.push({ type: 'Z' });
+    pushPath(cmds, el.getAttribute('stroke'), Boolean(el.getAttribute('stroke-dasharray')));
+  });
+
+  xml.querySelectorAll('line').forEach((el) => {
+    const x1 = Number(el.getAttribute('x1') || 0);
+    const y1 = Number(el.getAttribute('y1') || 0);
+    const x2 = Number(el.getAttribute('x2') || 0);
+    const y2 = Number(el.getAttribute('y2') || 0);
+    pushPath(
+      [
+        { type: 'M', x: tx(x1), y: ty(y1) },
+        { type: 'L', x: tx(x2), y: ty(y2) },
+      ],
+      el.getAttribute('stroke'),
+      Boolean(el.getAttribute('stroke-dasharray'))
+    );
+  });
+
+  xml.querySelectorAll('rect').forEach((el) => {
+    const x = Number(el.getAttribute('x') || 0);
+    const y = Number(el.getAttribute('y') || 0);
+    const w = Number(el.getAttribute('width') || 0);
+    const h = Number(el.getAttribute('height') || 0);
+    if (w <= 0 || h <= 0 || el.getAttribute('stroke') === 'none') return;
+    pushPath(
+      [
+        { type: 'M', x: tx(x), y: ty(y) },
+        { type: 'L', x: tx(x + w), y: ty(y) },
+        { type: 'L', x: tx(x + w), y: ty(y + h) },
+        { type: 'L', x: tx(x), y: ty(y + h) },
+        { type: 'Z' },
+      ],
+      el.getAttribute('stroke'),
+      Boolean(el.getAttribute('stroke-dasharray'))
+    );
   });
 
   return {

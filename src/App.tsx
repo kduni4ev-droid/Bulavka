@@ -7,9 +7,22 @@ import {
   ClipboardCheck,
   Compass,
   Settings,
+  Scissors,
+  Sparkles,
+  Hash,
+  Calculator,
 } from 'lucide-react';
 import { CatalogView } from './components/CatalogView';
 import { useLocalStorage } from './hooks/useLocalStorage';
+import { DEFAULT_KNITTING_STEPS } from './data/knittingData';
+import type { PatternDocument } from './types/patternDocument';
+import type {
+  AppMode,
+  KnittingPattern,
+  KnittingProject,
+  UserNeedle,
+  YarnStashItem,
+} from './types/knitting';
 
 const MachinesView = lazy(() =>
   import('./components/MachinesView').then((m) => ({ default: m.MachinesView }))
@@ -31,6 +44,21 @@ const SettingsView = lazy(() =>
 );
 const UpdateModal = lazy(() =>
   import('./components/UpdateModal').then((m) => ({ default: m.UpdateModal }))
+);
+const KnittingCatalogView = lazy(() =>
+  import('./components/KnittingCatalogView').then((m) => ({ default: m.KnittingCatalogView }))
+);
+const KnittingToolsView = lazy(() =>
+  import('./components/KnittingToolsView').then((m) => ({ default: m.KnittingToolsView }))
+);
+const RowCounterView = lazy(() =>
+  import('./components/RowCounterView').then((m) => ({ default: m.RowCounterView }))
+);
+const YarnStashView = lazy(() =>
+  import('./components/YarnStashView').then((m) => ({ default: m.YarnStashView }))
+);
+const KnittingProjectsView = lazy(() =>
+  import('./components/KnittingProjectsView').then((m) => ({ default: m.KnittingProjectsView }))
 );
 
 function TabFallback() {
@@ -70,17 +98,28 @@ declare global {
   }
 }
 
-const NAV_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Sliders }[] = [
+const SEWING_NAV_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Sliders }[] = [
   { id: 'catalog', label: 'Каталог выкроек', shortLabel: 'Выкройки', icon: Compass },
   { id: 'machines', label: 'Машинки и Ткани', shortLabel: 'Машинки', icon: Sliders },
-  { id: 'projector', label: 'Проектор PDF', shortLabel: 'Проектор', icon: Projector },
+  { id: 'projector', label: 'Проектор и Редактор', shortLabel: 'Проектор', icon: Projector },
   { id: 'stash', label: 'Склад тканей', shortLabel: 'Склад', icon: Layers },
   { id: 'projects', label: 'Навигатор пошива', shortLabel: 'Проекты', icon: ClipboardCheck },
   { id: 'settings', label: 'Настройки и Вход', shortLabel: 'Настройки', icon: Settings },
 ];
 
+const KNITTING_NAV_ITEMS: { id: MainTab; label: string; shortLabel: string; icon: typeof Sliders }[] = [
+  { id: 'catalog', label: 'Схемы вязания', shortLabel: 'Схемы', icon: Sparkles },
+  { id: 'machines', label: 'Пряжа и Спицы', shortLabel: 'Пряжа', icon: Calculator },
+  { id: 'projector', label: 'Счётчик рядов', shortLabel: 'Счётчик', icon: Hash },
+  { id: 'stash', label: 'Склад пряжи', shortLabel: 'Запас', icon: Layers },
+  { id: 'projects', label: 'Проекты вязания', shortLabel: 'Проекты', icon: ClipboardCheck },
+  { id: 'settings', label: 'Настройки и Вход', shortLabel: 'Настройки', icon: Settings },
+];
+
 export default function App() {
+  const [appMode, setAppMode] = useLocalStorage<AppMode>('bulavka_app_mode_v1', 'sewing');
   const [activeTab, setActiveTab] = useState<MainTab>('catalog');
+  const navItems = appMode === 'knitting' ? KNITTING_NAV_ITEMS : SEWING_NAV_ITEMS;
   const tabHistoryRef = useRef<MainTab[]>([]);
   const childBackHandlerRef = useRef<(() => boolean) | null>(null);
 
@@ -114,14 +153,23 @@ export default function App() {
   const [stash, setStash] = useLocalStorage<StashItem[]>('bulavka_stash_v2', []);
   const [projects, setProjects] = useLocalStorage<SewingProject[]>('bulavka_projects_v2', []);
 
+  // Knitting state (empty by default — NO hardcoded examples!)
+  const [needles, setNeedles] = useLocalStorage<UserNeedle[]>('bulavka_needles_v1', []);
+  const [yarnStash, setYarnStash] = useLocalStorage<YarnStashItem[]>('bulavka_yarn_stash_v1', []);
+  const [knittingProjects, setKnittingProjects] = useLocalStorage<KnittingProject[]>(
+    'bulavka_knitting_projects_v1',
+    []
+  );
+
   // Firebase Auth + Cloud Sync state
   const [user, setUser] = useState<User | null>(null);
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const skipNextCloudSaveRef = useRef(false);
 
-  // Auto-updater & PDF state
-  const [appVersion, setAppVersion] = useState<string>('1.2.2');
+  // Auto-updater & PDF/Vector state
+  const [appVersion, setAppVersion] = useState<string>('1.3.0');
   const [projectorMode, setProjectorMode] = useState<'projector' | 'editor'>('projector');
+  const [editorDocument, setEditorDocument] = useState<PatternDocument | null>(null);
   const [externalPdf, setExternalPdf] = useState<{
     name: string;
     bytes: Uint8Array;
@@ -323,6 +371,52 @@ export default function App() {
     navigateTab('projects');
   };
 
+  const handleStartKnittingFromPattern = (p: KnittingPattern) => {
+    const newProj: KnittingProject = {
+      id: `kproj-${Date.now()}`,
+      title: p.title,
+      craft: p.craft,
+      sourceUrl: p.sourceUrl,
+      needleMm: p.yarnWeight === 'bulky' ? 7 : p.yarnWeight === 'worsted' ? 5 : p.yarnWeight === 'dk' ? 4 : 2.75,
+      currentRow: 0,
+      repeatRow: 0,
+      repeatLength: 8,
+      status: 'in_progress',
+      notes: `Источник: ${p.sourceName}`,
+      steps: DEFAULT_KNITTING_STEPS.map((st, idx) => ({
+        id: `ks-${Date.now()}-${idx}`,
+        title: st,
+        done: false,
+      })),
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    setKnittingProjects((prev) => [newProj, ...prev]);
+    navigateTab('projects');
+  };
+
+  const handleStartKnittingFromYarn = (item: YarnStashItem) => {
+    const newProj: KnittingProject = {
+      id: `kproj-${Date.now()}`,
+      title: `Проект из: ${item.name}`,
+      craft: 'knitting',
+      yarnStashId: item.id,
+      needleMm: item.weight === 'bulky' ? 7 : item.weight === 'worsted' ? 5 : item.weight === 'dk' ? 4 : 2.75,
+      currentRow: 0,
+      repeatRow: 0,
+      repeatLength: 8,
+      status: 'in_progress',
+      notes: `${item.composition}, цвет: ${item.color}`,
+      steps: DEFAULT_KNITTING_STEPS.map((st, idx) => ({
+        id: `ks-${Date.now()}-${idx}`,
+        title: st,
+        done: false,
+      })),
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    setKnittingProjects((prev) => [newProj, ...prev]);
+    navigateTab('projects');
+  };
+
   const handleAdoptPatternToProject = (
     pattern: ParsedPattern,
     adjustmentsSummary: string,
@@ -379,8 +473,34 @@ export default function App() {
             </div>
           </div>
 
+          {/* Desktop Mode Switcher: Шитьё / Вязание */}
+          <div className="grid grid-cols-2 gap-1 bg-[#EFEAE2] p-1 rounded-xl">
+            <button
+              onClick={() => setAppMode('sewing')}
+              className={`inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold transition ${
+                appMode === 'sewing'
+                  ? 'bg-[#C85A3F] text-white shadow-xs'
+                  : 'text-[#6E675F] hover:text-[#1F1D1B]'
+              }`}
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              Шитьё
+            </button>
+            <button
+              onClick={() => setAppMode('knitting')}
+              className={`inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold transition ${
+                appMode === 'knitting'
+                  ? 'bg-[#4B6B58] text-white shadow-xs'
+                  : 'text-[#6E675F] hover:text-[#1F1D1B]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Вязание
+            </button>
+          </div>
+
           <nav className="space-y-1">
-            {NAV_ITEMS.map((item) => {
+            {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
               return (
@@ -389,7 +509,9 @@ export default function App() {
                   onClick={() => navigateTab(item.id)}
                   className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
                     active
-                      ? 'bg-[#C85A3F]/10 text-[#C85A3F]'
+                      ? appMode === 'knitting'
+                        ? 'bg-[#4B6B58]/10 text-[#4B6B58]'
+                        : 'bg-[#C85A3F]/10 text-[#C85A3F]'
                       : 'text-[#554F48] hover:bg-[#FAF8F5] hover:text-[#1F1D1B]'
                   }`}
                 >
@@ -415,8 +537,34 @@ export default function App() {
       {/* Main Content */}
       <main className="flex-1 min-w-0 w-full overflow-x-hidden md:pl-64 pb-24 md:pb-8">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-7">
+          {/* Mobile Mode Switcher: Шитьё / Вязание */}
+          <div className="md:hidden mb-4 grid grid-cols-2 gap-1 bg-[#EFEAE2] p-1 rounded-xl">
+            <button
+              onClick={() => setAppMode('sewing')}
+              className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${
+                appMode === 'sewing'
+                  ? 'bg-[#C85A3F] text-white shadow-xs'
+                  : 'text-[#6E675F]'
+              }`}
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              Шитьё
+            </button>
+            <button
+              onClick={() => setAppMode('knitting')}
+              className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${
+                appMode === 'knitting'
+                  ? 'bg-[#4B6B58] text-white shadow-xs'
+                  : 'text-[#6E675F]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Вязание
+            </button>
+          </div>
+
           <Suspense fallback={<TabFallback />}>
-          {activeTab === 'catalog' && (
+          {activeTab === 'catalog' && appMode === 'sewing' && (
             <CatalogView
               profiles={profiles}
               activeProfileId={activeProfileId}
@@ -427,6 +575,12 @@ export default function App() {
               onAdoptPatternToProject={handleAdoptPatternToProject}
               onOpenPdfInProjector={(name, bytes, openPrint, fitScaleX, fitScaleY) => {
                 setExternalPdf({ name, bytes, openPrint, fitScaleX, fitScaleY });
+                setProjectorMode('projector');
+                navigateTab('projector');
+              }}
+              onOpenDocumentInEditor={(doc) => {
+                setEditorDocument(doc);
+                setProjectorMode('editor');
                 navigateTab('projector');
               }}
               registerBackHandler={(fn) => {
@@ -434,7 +588,15 @@ export default function App() {
               }}
             />
           )}
-          {activeTab === 'machines' && (
+          {activeTab === 'catalog' && appMode === 'knitting' && (
+            <KnittingCatalogView
+              onStartKnittingProject={handleStartKnittingFromPattern}
+              registerBackHandler={(fn) => {
+                childBackHandlerRef.current = fn;
+              }}
+            />
+          )}
+          {activeTab === 'machines' && appMode === 'sewing' && (
             <MachinesView
               garage={garage}
               setGarage={setGarage}
@@ -442,7 +604,10 @@ export default function App() {
               setCustomMachines={setCustomMachines}
             />
           )}
-          {activeTab === 'projector' && (
+          {activeTab === 'machines' && appMode === 'knitting' && (
+            <KnittingToolsView needles={needles} setNeedles={setNeedles} />
+          )}
+          {activeTab === 'projector' && appMode === 'sewing' && (
             <div className="space-y-4">
               <div className="flex gap-1.5 bg-[#EFEAE2] p-1 rounded-xl w-full sm:w-fit">
                 <button
@@ -463,7 +628,7 @@ export default function App() {
                       : 'text-[#6E675F]'
                   }`}
                 >
-                  Редактор PDF / SVG
+                  Редактор PDF / DXF / SVG / Фото
                 </button>
               </div>
 
@@ -473,6 +638,7 @@ export default function App() {
                 <VectorEditorView
                   initialPdfBytes={externalPdf?.bytes}
                   initialPdfName={externalPdf?.name}
+                  initialDocument={editorDocument}
                   onExportToProjector={(name, bytes, openPrint) => {
                     setExternalPdf({ name, bytes, openPrint, fitScaleX: 100, fitScaleY: 100 });
                     setProjectorMode('projector');
@@ -481,14 +647,22 @@ export default function App() {
               )}
             </div>
           )}
-          {activeTab === 'stash' && (
+          {activeTab === 'projector' && appMode === 'knitting' && <RowCounterView />}
+          {activeTab === 'stash' && appMode === 'sewing' && (
             <StashView
               stash={stash}
               setStash={setStash}
               onStartProjectFromStash={handleStartProjectFromStash}
             />
           )}
-          {activeTab === 'projects' && (
+          {activeTab === 'stash' && appMode === 'knitting' && (
+            <YarnStashView
+              yarnStash={yarnStash}
+              setYarnStash={setYarnStash}
+              onStartProjectFromYarn={handleStartKnittingFromYarn}
+            />
+          )}
+          {activeTab === 'projects' && appMode === 'sewing' && (
             <ProjectsView
               projects={projects}
               setProjects={setProjects}
@@ -506,6 +680,14 @@ export default function App() {
                 setExternalPdf({ name, bytes, openPrint, fitScaleX, fitScaleY });
                 navigateTab('projector');
               }}
+            />
+          )}
+          {activeTab === 'projects' && appMode === 'knitting' && (
+            <KnittingProjectsView
+              projects={knittingProjects}
+              setProjects={setKnittingProjects}
+              yarnStash={yarnStash}
+              setYarnStash={setYarnStash}
             />
           )}
           {activeTab === 'settings' && (
@@ -533,7 +715,7 @@ export default function App() {
       {/* Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#EAE4DC] safe-bottom">
         <div className="grid grid-cols-6">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -541,7 +723,11 @@ export default function App() {
                 key={item.id}
                 onClick={() => navigateTab(item.id)}
                 className={`relative flex flex-col items-center justify-center py-2.5 gap-0.5 text-[10px] font-medium transition ${
-                  active ? 'text-[#C85A3F]' : 'text-[#7B746B]'
+                  active
+                    ? appMode === 'knitting'
+                      ? 'text-[#4B6B58]'
+                      : 'text-[#C85A3F]'
+                    : 'text-[#7B746B]'
                 }`}
               >
                 <Icon className="w-5 h-5" />

@@ -37,6 +37,7 @@ import { AppUpdater } from '../services/updater';
 import { savePdfToStore } from '../services/pdfStore';
 import { getFitRiskAssessment } from '../utils/fitRisk';
 import { useLocalStorage } from '../hooks/useLocalStorage';
+import type { PatternDocument } from '../types/patternDocument';
 import type {
   FabricGroup,
   MeasurementProfile,
@@ -67,6 +68,7 @@ interface CatalogViewProps {
     fitScaleX?: number,
     fitScaleY?: number
   ) => void;
+  onOpenDocumentInEditor?: (doc: PatternDocument) => void;
   registerBackHandler: (fn: (() => boolean) | null) => void;
 }
 
@@ -134,6 +136,7 @@ export function CatalogView({
   setLivePatterns,
   onAdoptPatternToProject,
   onOpenPdfInProjector,
+  onOpenDocumentInEditor,
   registerBackHandler,
 }: CatalogViewProps) {
   const activeProfile =
@@ -775,6 +778,7 @@ export function CatalogView({
           onOpenPdfInProjector={(name, bytes, openPrint) =>
             onOpenPdfInProjector(name, bytes, openPrint, 100, 100)
           }
+          onOpenInVectorEditor={onOpenDocumentInEditor}
           onSaveToProjects={(title, summary, sizeLabel) => {
             onAdoptPatternToProject(
               {

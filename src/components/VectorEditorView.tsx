@@ -10,6 +10,8 @@ import {
   Printer,
   Move,
   Plus,
+  Maximize2,
+  Download,
 } from 'lucide-react';
 import type { MmPoint, PathCommand, PatternDocument, PatternPath } from '../types/patternDocument';
 import {
@@ -17,19 +19,27 @@ import {
   parseSvgToPatternDocument,
 } from '../utils/pdfVectorParser';
 import {
+  parseDxfToPatternDocument,
+  parsePltToPatternDocument,
+  patternDocumentToDxfString,
+  vectorizeImageFileToPatternDocument,
+} from '../utils/patternFormatParsers';
+import {
   computePolylineLengthMm,
   exportPatternDocumentToPdf,
   flattenCommandsToPoints,
   offsetClosedPathMm,
+  patternDocumentToSvgString,
 } from '../utils/patternGeometry';
 
 interface VectorEditorViewProps {
   initialPdfBytes?: Uint8Array | null;
   initialPdfName?: string;
+  initialDocument?: PatternDocument | null;
   onExportToProjector: (name: string, bytes: Uint8Array, openPrint?: boolean) => void;
 }
 
-type EditorTool = 'pan' | 'slash' | 'segment' | 'allowance';
+type EditorTool = 'pan' | 'scale' | 'slash' | 'segment' | 'allowance';
 
 function segmentIntersection(
   a: MmPoint,
@@ -119,14 +129,17 @@ function applySlashAndSpread(
 export function VectorEditorView({
   initialPdfBytes,
   initialPdfName,
+  initialDocument,
   onExportToProjector,
 }: VectorEditorViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  const [doc, setDoc] = useState<PatternDocument | null>(null);
+  const [doc, setDoc] = useState<PatternDocument | null>(() => initialDocument || null);
   const [undoStack, setUndoStack] = useState<PatternDocument[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [scalePctX, setScalePctX] = useState<number>(100);
+  const [scalePctY, setScalePctY] = useState<number>(100);
 
   // Tool & visibility filter state
   const [tool, setTool] = useState<EditorTool>('pan');
@@ -158,6 +171,16 @@ export function VectorEditorView({
     ox: 0,
     oy: 0,
   });
+
+  // Sync when a new PatternDocument is pushed from BasePatternBuilder
+  useEffect(() => {
+    if (!initialDocument) return;
+    Promise.resolve().then(() => {
+      setDoc(initialDocument);
+      setUndoStack([]);
+      camRef.current = { x: 24, y: 24, scale: Math.min(1.2, 320 / Math.max(200, initialDocument.widthMm)) };
+    });
+  }, [initialDocument]);
 
   // Auto-parse currently open PDF from Projector if provided
   useEffect(() => {
@@ -351,26 +374,89 @@ export function VectorEditorView({
     setLoading(true);
     setError('');
     try {
+      const lower = file.name.toLowerCase();
       let parsed: PatternDocument;
-      if (file.name.toLowerCase().endsWith('.svg')) {
+      if (lower.endsWith('.svg')) {
         const text = await file.text();
-        parsed = parseSvgToPatternDocument(text, file.name);
+        parsed = parseSvgToPatternDocument(text, file.name.replace(/\.svg$/i, ''));
+      } else if (lower.endsWith('.dxf')) {
+        const text = await file.text();
+        parsed = parseDxfToPatternDocument(text, file.name.replace(/\.dxf$/i, ''));
+      } else if (lower.endsWith('.plt') || lower.endsWith('.hpgl')) {
+        const text = await file.text();
+        parsed = parsePltToPatternDocument(text, file.name.replace(/\.(plt|hpgl)$/i, ''));
+      } else if (/\.(png|jpe?g|webp|bmp)$/i.test(lower)) {
+        parsed = await vectorizeImageFileToPatternDocument(file, 400);
       } else {
         const buf = await file.arrayBuffer();
         const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
-        parsed = await parsePdfPageToPatternDocument(pdf, 1, file.name);
+        parsed = await parsePdfPageToPatternDocument(pdf, 1, file.name.replace(/\.pdf$/i, ''));
       }
       if (parsed.paths.length === 0) {
-        setError('В файле не найдено векторных линий (возможно, PDF содержит только картинку-скан).');
+        setError('В файле не найдено контуров. Попробуйте файл с более контрастными линиями.');
       }
       setDoc(parsed);
       setUndoStack([]);
+      setScalePctX(100);
+      setScalePctY(100);
       camRef.current = { x: 24, y: 24, scale: Math.min(1.2, 320 / Math.max(200, parsed.widthMm)) };
     } catch {
-      setError('Не удалось разобрать векторный файл.');
+      setError('Не удалось разобрать файл. Поддерживаются PDF, SVG, DXF, PLT/HPGL, PNG, JPG, WebP.');
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleApplyScale = () => {
+    if (!doc) return;
+    const fx = Math.max(0.2, Math.min(5, scalePctX / 100));
+    const fy = Math.max(0.2, Math.min(5, scalePctY / 100));
+    if (Math.abs(fx - 1) < 0.001 && Math.abs(fy - 1) < 0.001) return;
+    pushUndo(doc);
+    const scaledPaths: PatternPath[] = doc.paths.map((p) => ({
+      ...p,
+      commands: p.commands.map((c): PathCommand => {
+        if (c.type === 'Z') return c;
+        if (c.type === 'M' || c.type === 'L') return { ...c, x: c.x * fx, y: c.y * fy };
+        if (c.type === 'Q') return { ...c, cpx: c.cpx * fx, cpy: c.cpy * fy, x: c.x * fx, y: c.y * fy };
+        return {
+          ...c,
+          cp1x: c.cp1x * fx,
+          cp1y: c.cp1y * fy,
+          cp2x: c.cp2x * fx,
+          cp2y: c.cp2y * fy,
+          x: c.x * fx,
+          y: c.y * fy,
+        };
+      }),
+    }));
+    setDoc({
+      ...doc,
+      widthMm: doc.widthMm * fx,
+      heightMm: doc.heightMm * fy,
+      paths: scaledPaths,
+    });
+    setScalePctX(100);
+    setScalePctY(100);
+  };
+
+  const handleDownloadVector = (format: 'svg' | 'dxf') => {
+    if (!doc) return;
+    const filteredDoc: PatternDocument = {
+      ...doc,
+      paths: doc.paths.filter(
+        (p) => !hiddenLayers.has(p.layerId) && !hiddenColors.has(p.strokeColor) && !(hideDashed && p.dashed)
+      ),
+    };
+    const content = format === 'svg' ? patternDocumentToSvgString(filteredDoc) : patternDocumentToDxfString(filteredDoc);
+    const mime = format === 'svg' ? 'image/svg+xml' : 'application/dxf';
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${doc.title || 'pattern'}.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const pushUndo = (current: PatternDocument) => {
@@ -521,8 +607,13 @@ export function VectorEditorView({
         <div className="flex flex-wrap gap-1.5">
           <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#C85A3F] text-white text-xs font-medium hover:bg-[#B24D34] cursor-pointer transition">
             <Upload className="w-4 h-4" />
-            Открыть PDF / SVG
-            <input type="file" accept=".pdf,.svg,application/pdf,image/svg+xml" onChange={handleFileUpload} className="hidden" />
+            Открыть PDF / SVG / DXF / PLT / Фото
+            <input
+              type="file"
+              accept=".pdf,.svg,.dxf,.plt,.hpgl,.png,.jpg,.jpeg,.webp,application/pdf,image/svg+xml,image/*"
+              onChange={handleFileUpload}
+              className="hidden"
+            />
           </label>
 
           {doc && (
@@ -549,7 +640,7 @@ export function VectorEditorView({
         </div>
 
         {doc && (
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             <button
               onClick={() => handleExport(false)}
               className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium"
@@ -560,7 +651,21 @@ export function VectorEditorView({
               onClick={() => handleExport(true)}
               className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4B6B58] text-white text-xs font-medium"
             >
-              <Printer className="w-3.5 h-3.5" /> В нарезку A4
+              <Printer className="w-3.5 h-3.5" /> Нарезка A4
+            </button>
+            <button
+              onClick={() => handleDownloadVector('svg')}
+              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white border border-[#DDD5C9] text-[#1F1D1B] text-xs font-medium"
+              title="Скачать вектор SVG"
+            >
+              <Download className="w-3.5 h-3.5" /> SVG
+            </button>
+            <button
+              onClick={() => handleDownloadVector('dxf')}
+              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white border border-[#DDD5C9] text-[#1F1D1B] text-xs font-medium"
+              title="Скачать AutoCAD DXF"
+            >
+              <Download className="w-3.5 h-3.5" /> DXF
             </button>
           </div>
         )}
@@ -632,10 +737,11 @@ export function VectorEditorView({
 
       {/* Tool Selector */}
       {doc && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-[#EFEAE2] p-1 rounded-xl text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 bg-[#EFEAE2] p-1 rounded-xl text-xs">
           {(
             [
               ['pan', 'Перемещение', Move],
+              ['scale', 'Размер X / Y', Maximize2],
               ['slash', 'Разрежь и раздвинь', Scissors],
               ['segment', 'Правка участка', Sliders],
               ['allowance', 'Припуск (Clipper)', Plus],
@@ -656,6 +762,54 @@ export function VectorEditorView({
       )}
 
       {/* Active Tool Controls */}
+      {doc && tool === 'scale' && (
+        <div className="bg-white border border-[#C85A3F]/30 rounded-2xl p-3.5 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-[#1F1D1B]">
+              Текущий размер поля: {(doc.widthMm / 10).toFixed(1)} × {(doc.heightMm / 10).toFixed(1)} см
+            </span>
+            <button
+              onClick={handleApplyScale}
+              className="px-3.5 py-1.5 rounded-lg bg-[#C85A3F] text-white font-medium"
+            >
+              Применить масштаб
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <div className="flex justify-between mb-1">
+                <span>Ширина (X — обхваты)</span>
+                <span className="font-mono font-bold text-[#C85A3F]">{scalePctX}%</span>
+              </div>
+              <input
+                type="range"
+                min="60"
+                max="150"
+                step="1"
+                value={scalePctX}
+                onChange={(e) => setScalePctX(Number(e.target.value))}
+                className="w-full accent-[#C85A3F]"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between mb-1">
+                <span>Длина (Y — рост)</span>
+                <span className="font-mono font-bold text-[#4B6B58]">{scalePctY}%</span>
+              </div>
+              <input
+                type="range"
+                min="60"
+                max="150"
+                step="1"
+                value={scalePctY}
+                onChange={(e) => setScalePctY(Number(e.target.value))}
+                className="w-full accent-[#4B6B58]"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {doc && tool === 'slash' && (
         <div className="bg-white border border-[#C85A3F]/30 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="text-[#4A453F]">

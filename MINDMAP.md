@@ -1,4 +1,4 @@
-# Bulavka (Булавка) — Архитектурная Mindmap (v1.2.2)
+# Bulavka (Булавка) — Архитектурная Mindmap (v1.3.0)
 
 > **Назначение файла:** компактная карта проекта для быстрой навигации и экономии токенов в новых сессиях. Прочитайте этот файл вместо сканирования всей кодовой базы.
 
@@ -68,7 +68,12 @@ flowchart TD
 | `CatalogView.tsx` | 1097 | Каталог 2520 выкроек, фильтры, свайп-галерея (до 6 фото), Lightbox, Fit X%/Y%, авто-скачивание PDF в Проекты, переключение на `BasePatternBuilder` и `JournalView` |
 | `ProjectorView.tsx` | 959 | 60fps GPU-проектор, WakeLock, блокировка масштаба, пресеты калибровки, слои PDF (OCG), инверсия + контраст, панель печати A4 |
 | `MachinesView.tsx` | 788 | Калькулятор «Машина × Ткань» с поиском, оффлайн-диагностика, раздел «Мои» (добавление своих моделей + трекер иглы по типу изделия) |
-| `VectorEditorView.tsx` | 728 | 60fps Canvas2D редактор чужих PDF/SVG: фильтры OCG/цвета/пунктира, «Разрежь и раздвинь», «Правка участка» с длиной дуги, припуски Clipper2, Undo, экспорт в Проектор/A4 |
+| `VectorEditorView.tsx` | 950 | 60fps Canvas2D редактор PDF/SVG/DXF/PLT/Фото (авто-векторизация сканов и фото), размер X/Y, Slash & Spread, правка участка, припуски Clipper2, экспорт PDF/A4/SVG/DXF |
+| `KnittingCatalogView.tsx` | 420 | Режим Вязание: каталог 1011 схем (спицы/крючок, RU, 196 PDF), свайп-галерея + Lightbox |
+| `KnittingToolsView.tsx` | 350 | Режим Вязание: калькулятор плотности/петель и убавок, справочник «Пряжа × Спицы», органайзер «Мои спицы/крючки» |
+| `RowCounterView.tsx` | 240 | Режим Вязание: счётчик рядов + раппорт + WakeLock + подвижная линейка поверх фото схемы |
+| `YarnStashView.tsx` | 270 | Режим Вязание: склад пряжи (мотки, метраж, партии, фото в бинарном хранилище, идеи) |
+| `KnittingProjectsView.tsx` | 240 | Режим Вязание: проекты вязания со встроенным счётчиком рядов, чек-листами и списанием мотков |
 | `BasePatternBuilder.tsx` | 669 | Параметрический конструктор в мм (`PatternDocument`): основа лифа, свитшот, прямая юбка, полусолнце; редактор горловины (круглая/V/лодочка + длина дуги), припуски Clipper2, экспорт PDF/SVG |
 | `ProjectsView.tsx` | 644 | Пошаговые чек-листы, сохранённые PDF (открытие в Проектор/A4), подгонка X%/Y%, списание метража со склада (авто-«Лоскут» ≤ 0.5м), себестоимость, авто-списание часов иглы |
 | `SettingsView.tsx` | 627 | Вход Email / Яндекс ID, CRUD профилей мерок (Я/Муж/Дети), индикатор памяти и очистка кэша, бэкап JSON, История обновлений, проверка обновлений |
@@ -83,7 +88,8 @@ flowchart TD
 | `src/types.ts` | Основные типы приложения (`UserMachine`, `StashItem`, `SewingProject`, `ParsedPattern`, `MeasurementProfile`, `CommunityReview`) |
 | `src/types/patternDocument.ts` | Единая векторная модель `PatternDocument` в миллиметрах (`1 unit = 1 mm`) |
 | `src/utils/patternGeometry.ts` | Флаттенинг Безье, длина дуги в мм, `offsetClosedPathMm` (Clipper2), экспорт `PatternDocument → PDF 1:1` и `SVG` |
-| `src/utils/pdfVectorParser.ts` | Парсер `page.getOperatorList()` (PDF → mm + OCG + цвета) + `chainStitchPaths (0.25 мм)` + импорт SVG |
+| `src/utils/pdfVectorParser.ts` | Парсер `page.getOperatorList()` (PDF → mm + OCG + авто-векторизация сканов) + `chainStitchPaths (0.25 мм)` + полный импорт SVG |
+| `src/utils/patternFormatParsers.ts` | Парсеры AutoCAD DXF, плоттерного PLT/HPGL, авто-векторизатор растра/фото (Marching Squares + RDP) и экспорт в DXF |
 | `src/utils/fitRisk.ts` | Цветовая индикация риска масштабирования X%/Y% (`≤4%` зелёный, `≤7%` жёлтый, `>7%` красный) |
 | `src/services/pdfTiler.ts` | Нарезка PDF на A4 (1:1): 1-й лист — карта склейки `A1/A2/B1...`, угловые метки, пропуск пустых, квадрат `50×50 мм` |
 | `src/services/pdfStore.ts` | Гибридное бинарное хранилище PDF и фото (Склад + Блог): `@capacitor/filesystem` (Android) / `IndexedDB` (Web) + статистика и очистка кэша |
@@ -95,7 +101,8 @@ flowchart TD
 ### Данные и скрипты (`src/data/`, `scripts/`, `releases/`)
 | Файл | Ответственность |
 | :--- | :--- |
-| `public/data/patterns.json` | **3.1 МБ** — 2520 выкроек с русскими названиями, `images[]` (до 6 фото) и 395 прямыми `pdfUrl` (грузится асинхронно через `fetch`, не раздувает JS-бандл) |
+| `public/data/patterns.json` | **3.1 МБ** — 2520 швейных выкроек с русскими названиями, `images[]` и 395 прямыми `pdfUrl` (async) |
+| `public/data/knittingPatterns.json` | **1.1 МБ** — 1011 схем вязания спицами и крючком (RU, 196 PDF, `images[]`, async) |
 | `src/data/machines.ts` / `fabrics.ts` | 24+ моделей машин/оверлоков/распошивалок и 24 типа тканей с настройками |
 | `src/data/troubleshoot.ts` / `glossary.ts` / `changelog.ts` | Оффлайн-диагностика шва, словарь терминов, шаблоны проектов, история версий |
 | `scripts/parse-patterns.mjs` | Node-парсер 17 мировых каталогов + пакетный перевод EN→RU + сбор `images[]` + сохранение в `src/data/` и `releases/` |

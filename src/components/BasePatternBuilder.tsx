@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Download, Ruler, Scissors, Projector, Printer } from 'lucide-react';
+import { Download, Ruler, Scissors, Projector, Printer, Sliders } from 'lucide-react';
 import type { UserMeasurements } from '../types';
 import type { PathCommand, PatternDocument, PatternPath, PatternPiece } from '../types/patternDocument';
 import {
@@ -8,12 +8,14 @@ import {
   offsetClosedPathMm,
   patternDocumentToSvgString,
 } from '../utils/patternGeometry';
+import { patternDocumentToDxfString } from '../utils/patternFormatParsers';
 
 interface BasePatternBuilderProps {
   measurements: UserMeasurements;
   setMeasurements: React.Dispatch<React.SetStateAction<UserMeasurements>>;
   onSaveToProjects: (title: string, summary: string, sizeLabel: string) => void;
   onOpenPdfInProjector: (name: string, bytes: Uint8Array, openPrint?: boolean) => void;
+  onOpenInVectorEditor?: (doc: PatternDocument) => void;
 }
 
 type BaseBlockType = 'straight_skirt' | 'circle_skirt' | 'bodice_block' | 'sweatshirt_block';
@@ -24,6 +26,7 @@ export function BasePatternBuilder({
   setMeasurements,
   onSaveToProjects,
   onOpenPdfInProjector,
+  onOpenInVectorEditor,
 }: BasePatternBuilderProps) {
   const [blockType, setBlockType] = useState<BaseBlockType>('bodice_block');
   const [lengthDeltaCm, setLengthDeltaCm] = useState<number>(0);
@@ -682,14 +685,42 @@ export function BasePatternBuilder({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            {onOpenInVectorEditor && (
+              <button
+                type="button"
+                onClick={() => onOpenInVectorEditor(built.doc)}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 transition"
+              >
+                <Sliders className="w-4 h-4" />
+                Открыть в векторном редакторе (править узлы)
+              </button>
+            )}
+
+            <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={handleDownloadSvg}
-                className="inline-flex items-center justify-center gap-1.5 py-2 rounded-xl border border-[#DDD5C9] text-[#1F1D1B] text-xs font-medium hover:border-[#C85A3F] transition"
+                className="inline-flex items-center justify-center gap-1 py-2 rounded-xl border border-[#DDD5C9] text-[#1F1D1B] text-xs font-medium hover:border-[#C85A3F] transition"
               >
                 <Download className="w-3.5 h-3.5" />
-                SVG (1:1 мм)
+                SVG
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const dxf = patternDocumentToDxfString(built.doc);
+                  const blob = new Blob([dxf], { type: 'application/dxf' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `bulavka-${blockType}.dxf`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex items-center justify-center gap-1 py-2 rounded-xl border border-[#DDD5C9] text-[#1F1D1B] text-xs font-medium hover:border-[#C85A3F] transition"
+              >
+                <Download className="w-3.5 h-3.5" />
+                DXF
               </button>
               <button
                 type="button"
@@ -700,7 +731,7 @@ export function BasePatternBuilder({
                     `ОГ ${bustCm} / ОТ ${waistCm} / ОБ ${hipsCm} · рост ${heightCm}`
                   )
                 }
-                className="inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
+                className="inline-flex items-center justify-center gap-1 py-2 rounded-xl bg-[#1F1D1B] text-white text-xs font-medium hover:bg-[#36322F] transition"
               >
                 <Scissors className="w-3.5 h-3.5" />
                 В Проекты

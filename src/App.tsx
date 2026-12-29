@@ -167,7 +167,7 @@ export default function App() {
   const skipNextCloudSaveRef = useRef(false);
 
   // Auto-updater & PDF/Vector state
-  const [appVersion, setAppVersion] = useState<string>('1.3.1');
+  const [appVersion, setAppVersion] = useState<string>('1.3.2');
   const [projectorMode, setProjectorMode] = useState<'projector' | 'editor'>('projector');
   const [editorDocument, setEditorDocument] = useState<PatternDocument | null>(null);
   const [externalPdf, setExternalPdf] = useState<{

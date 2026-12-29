@@ -235,23 +235,28 @@ export function BasePatternBuilder({
         `Внешний радиус: ${(rOuterMm / 10).toFixed(1)} см`,
         `Припуски (Clipper2): ${allowanceMm > 0 ? `${allowanceMm} мм` : 'без припусков'}`,
       ];
-    } else {
-      // Bodice OR Sweatshirt with full interactive Neckline Node Editor & Independent Length/Sleeve!
-      const isSweat = blockType === 'sweatshirt_block';
-      const totalEaseMm = (isSweat ? Math.max(10, easeCm + 10) : Math.max(4, easeCm)) * 10;
-      const quarterW = ((bustCm * 10 + totalEaseMm) / 4);
-      const baseLenMm = (isSweat ? 640 : backWaistMm + hipDepthMm * 0.7) + lengthDeltaCm * 10;
-      const bodyLenMm = Math.max(360, baseLenMm);
-      const armMm = armholeDepthMm + (isSweat ? 35 : 0);
+    } else if (blockType === 'bodice_block') {
+      // FITTED WOVEN BODICE BLOCK: waist shaping + bust dart + waist darts + set-in high-cap sleeve
+      const easeBustMm = Math.max(4, easeCm) * 10;
+      const easeWaistMm = Math.max(2, easeCm * 0.6) * 10;
+      const easeHipsMm = Math.max(4, easeCm * 0.8) * 10;
 
-      // Neckline geometry with width & depth adjustments
-      const baseNeckW = bustCm * 0.75 + 10; // ~76 mm
-      const neckW = Math.max(55, Math.min(quarterW - 25, baseNeckW + neckWidthDeltaMm));
+      const quarterBust = (bustCm * 10 + easeBustMm) / 4;
+      const dartRoomWaist = 24; // 2.4 cm absorbed by waist dart on each 1/4
+      const quarterWaist = (waistCm * 10 + easeWaistMm) / 4 + dartRoomWaist;
+      const quarterHips = (hipsCm * 10 + easeHipsMm) / 4;
+
+      const waistY = backWaistMm; // ~412 mm
+      const bodyLenMm = Math.max(420, backWaistMm + hipDepthMm * 0.72 + lengthDeltaCm * 10);
+      const armMm = armholeDepthMm;
+
+      // Neckline geometry
+      const baseNeckW = bustCm * 0.75 + 10;
+      const neckW = Math.max(55, Math.min(quarterBust - 30, baseNeckW + neckWidthDeltaMm));
       const baseFrontNeckD = necklineType === 'boat' ? 45 : necklineType === 'vneck' ? 145 : 85;
-      const frontNeckD = Math.max(30, Math.min(armMm + 60, baseFrontNeckD + neckDepthDeltaMm));
-      const backNeckD = Math.max(20, (necklineType === 'boat' ? 28 : 25) + neckDepthDeltaMm * 0.2);
+      const frontNeckD = Math.max(30, Math.min(armMm + 50, baseFrontNeckD + neckDepthDeltaMm));
+      const backNeckD = Math.max(20, (necklineType === 'boat' ? 28 : 24) + neckDepthDeltaMm * 0.2);
 
-      // Front neck curve commands (measured for exact arc length!)
       const frontNeckCmds: PathCommand[] =
         necklineType === 'vneck'
           ? [
@@ -273,68 +278,96 @@ export function BasePatternBuilder({
 
       const backNeckCmds: PathCommand[] = [
         { type: 'M', x: 0, y: backNeckD },
-        {
-          type: 'Q',
-          cpx: neckW * 0.7,
-          cpy: backNeckD,
-          x: neckW,
-          y: 0,
-        },
+        { type: 'Q', cpx: neckW * 0.7, cpy: backNeckD, x: neckW, y: 0 },
       ];
 
-      // Full neckline perimeter (2 * front half + 2 * back half)
       const fullNeckMm =
         (computeCommandsLengthMm(frontNeckCmds) + computeCommandsLengthMm(backNeckCmds)) * 2;
       necklineArcCm = Number((fullNeckMm / 10).toFixed(1));
 
-      // Front piece (half on fold)
+      // Front fitted bodice (with curved waist & hip side seam)
+      const shoulderEndFront = quarterBust - 22;
       const frontCmds: PathCommand[] = [
         ...frontNeckCmds,
-        { type: 'L', x: quarterW - (isSweat ? 0 : 18), y: 22 },
+        { type: 'L', x: shoulderEndFront, y: 24 },
         {
-          type: 'Q',
-          cpx: quarterW - (isSweat ? 5 : 22),
-          cpy: armMm * 0.75,
-          x: quarterW,
+          type: 'C',
+          cp1x: shoulderEndFront - 18,
+          cp1y: armMm * 0.55,
+          cp2x: quarterBust - 24,
+          cp2y: armMm,
+          x: quarterBust,
           y: armMm,
         },
-        { type: 'L', x: quarterW, y: bodyLenMm },
+        {
+          type: 'Q',
+          cpx: quarterWaist,
+          cpy: waistY,
+          x: quarterWaist,
+          y: waistY,
+        },
+        {
+          type: 'Q',
+          cpx: quarterHips,
+          cpy: waistY + (bodyLenMm - waistY) * 0.55,
+          x: quarterHips,
+          y: bodyLenMm,
+        },
         { type: 'L', x: 0, y: bodyLenMm },
         { type: 'Z' },
       ];
 
-      // Back piece shifted right
-      const bx = quarterW + 65;
+      // Back fitted bodice
+      const bx = Math.max(quarterBust, quarterHips) + 65;
+      const shoulderEndBack = quarterBust - 18;
       const backCmds: PathCommand[] = [
         { type: 'M', x: bx, y: backNeckD },
         { type: 'Q', cpx: bx + neckW * 0.7, cpy: backNeckD, x: bx + neckW, y: 0 },
-        { type: 'L', x: bx + quarterW - (isSweat ? 0 : 16), y: 20 },
+        { type: 'L', x: bx + shoulderEndBack, y: 20 },
         {
-          type: 'Q',
-          cpx: bx + quarterW - (isSweat ? 5 : 18),
-          cpy: armMm * 0.75,
-          x: bx + quarterW,
+          type: 'C',
+          cp1x: bx + shoulderEndBack - 10,
+          cp1y: armMm * 0.55,
+          cp2x: bx + quarterBust - 18,
+          cp2y: armMm,
+          x: bx + quarterBust,
           y: armMm,
         },
-        { type: 'L', x: bx + quarterW, y: bodyLenMm },
+        { type: 'L', x: bx + quarterWaist, y: waistY },
+        {
+          type: 'Q',
+          cpx: bx + quarterHips,
+          cpy: waistY + (bodyLenMm - waistY) * 0.55,
+          x: bx + quarterHips,
+          y: bodyLenMm,
+        },
         { type: 'L', x: bx, y: bodyLenMm },
         { type: 'Z' },
       ];
 
-      // Sleeve piece (independent length control!)
-      const sx = bx + quarterW + 65;
-      const sleeveLenMm = Math.max(180, heightCm * 3.5 + sleeveDeltaCm * 10);
-      const sleeveTopW = isSweat ? armMm * 1.65 : armMm * 1.45;
-      const sleeveCuffW = isSweat ? 220 : 210;
-      const capH = isSweat ? 65 : 135;
+      // Classic set-in sleeve (high S-shaped cap)
+      const sx = bx + Math.max(quarterBust, quarterHips) + 65;
+      const sleeveLenMm = Math.max(180, heightCm * 3.45 + sleeveDeltaCm * 10);
+      const sleeveTopW = armMm * 1.42;
+      const sleeveCuffW = 195;
+      const capH = 145;
       const sleeveCmds: PathCommand[] = [
         { type: 'M', x: sx, y: capH },
         {
           type: 'C',
-          cp1x: sx + sleeveTopW * 0.25,
-          cp1y: 0,
-          cp2x: sx + sleeveTopW * 0.75,
+          cp1x: sx + sleeveTopW * 0.18,
+          cp1y: capH * 0.9,
+          cp2x: sx + sleeveTopW * 0.3,
           cp2y: 0,
+          x: sx + sleeveTopW * 0.5,
+          y: 0,
+        },
+        {
+          type: 'C',
+          cp1x: sx + sleeveTopW * 0.7,
+          cp1y: 0,
+          cp2x: sx + sleeveTopW * 0.82,
+          cp2y: capH * 0.9,
           x: sx + sleeveTopW,
           y: capH,
         },
@@ -344,14 +377,14 @@ export function BasePatternBuilder({
       ];
 
       const mainPieces: [string, string, PathCommand[]][] = [
-        ['front', 'Front (1/2)', frontCmds],
-        ['back', 'Back (1/2)', backCmds],
-        ['sleeve', 'Sleeve', sleeveCmds],
+        ['front', 'Bodice Front (1/2)', frontCmds],
+        ['back', 'Bodice Back (1/2)', backCmds],
+        ['sleeve', 'Set-in Sleeve', sleeveCmds],
       ];
 
       for (const [pid, pname, cmds] of mainPieces) {
         paths.push({
-          id: `base-${pid}`,
+          id: `bodice-${pid}`,
           layerId: 'contour',
           pieceId: pid,
           role: 'contour',
@@ -363,7 +396,7 @@ export function BasePatternBuilder({
         if (allowanceMm > 0) {
           offsetClosedPathMm(cmds, allowanceMm).forEach((off, j) => {
             paths.push({
-              id: `base-sa-${pid}-${j}`,
+              id: `bodice-sa-${pid}-${j}`,
               layerId: 'allowance',
               pieceId: pid,
               role: 'seam_allowance',
@@ -379,20 +412,241 @@ export function BasePatternBuilder({
           id: pid,
           name: pname,
           labelPos: {
-            x: pid === 'front' ? 25 : pid === 'back' ? bx + 25 : sx + sleeveTopW * 0.3,
-            y: bodyLenMm * 0.55,
+            x: pid === 'front' ? 18 : pid === 'back' ? bx + 18 : sx + sleeveTopW * 0.25,
+            y: bodyLenMm * 0.86,
           },
         });
       }
 
+      // Bust dart (side seam -> bust apex) + Front & Back waist darts + Waistline guide!
+      const apexX = Math.max(70, bustCm * 0.95);
+      const apexY = armMm + 38;
+      const frontDartX = apexX;
+      const backDartX = bx + quarterWaist * 0.44;
+      const dartHalfW = 12;
+
+      paths.push({
+        id: 'bodice-darts',
+        layerId: 'guides',
+        pieceId: 'front',
+        role: 'guide',
+        strokeColor: '#1F1D1B',
+        strokeWidthMm: 0.65,
+        dashed: false,
+        closed: false,
+        commands: [
+          // Side bust dart on front
+          { type: 'M', x: quarterBust - 4, y: apexY - 14 },
+          { type: 'L', x: apexX, y: apexY },
+          { type: 'L', x: quarterBust - 8, y: apexY + 18 },
+          // Front waist dart diamond
+          { type: 'M', x: frontDartX, y: apexY + 25 },
+          { type: 'L', x: frontDartX + dartHalfW, y: waistY },
+          { type: 'L', x: frontDartX, y: Math.min(bodyLenMm - 20, waistY + 115) },
+          { type: 'L', x: frontDartX - dartHalfW, y: waistY },
+          { type: 'L', x: frontDartX, y: apexY + 25 },
+          // Back waist dart diamond
+          { type: 'M', x: backDartX, y: armMm + 25 },
+          { type: 'L', x: backDartX + dartHalfW, y: waistY },
+          { type: 'L', x: backDartX, y: Math.min(bodyLenMm - 20, waistY + 125) },
+          { type: 'L', x: backDartX - dartHalfW, y: waistY },
+          { type: 'L', x: backDartX, y: armMm + 25 },
+        ],
+      });
+
+      // Waistline reference guide
+      paths.push({
+        id: 'bodice-waist-guide',
+        layerId: 'guides',
+        pieceId: 'front',
+        role: 'guide',
+        strokeColor: '#6E675F',
+        strokeWidthMm: 0.45,
+        dashed: true,
+        closed: false,
+        commands: [
+          { type: 'M', x: 0, y: waistY },
+          { type: 'L', x: quarterWaist, y: waistY },
+          { type: 'M', x: bx, y: waistY },
+          { type: 'L', x: bx + quarterWaist, y: waistY },
+        ],
+      });
+
       widthMm = sx + sleeveTopW + allowanceMm * 2;
       heightMm = Math.max(bodyLenMm, sleeveLenMm) + allowanceMm * 2;
-      title = isSweat ? 'Базовый свитшот (мм)' : 'Базовая основа лифа / блузы (мм)';
+      title = 'Базовая основа лифа с вытачками (мм)';
       summary = [
-        `Длина изделия: ${(bodyLenMm / 10).toFixed(1)} см · Длина рукава: ${(sleeveLenMm / 10).toFixed(1)} см`,
-        `Горловина (${necklineType === 'vneck' ? 'V-вырез' : necklineType === 'boat' ? 'лодочка' : 'круглая'}): длина дуги ${necklineArcCm} см`,
-        `Рекомендуемая длина бейки/обтачки из кашкорсе (×0.8): ${(necklineArcCm * 0.8).toFixed(1)} см`,
-        `Припуски на швы (Clipper2): ${allowanceMm > 0 ? `${allowanceMm} мм` : 'без припусков'}`,
+        `Приталенный крой: ОГ +${easeCm} см · Талия с вытачками 2.4 см · Нагрудная вытачка на полочке`,
+        `Длина спинки до талии: ${(waistY / 10).toFixed(1)} см · Длина изделия: ${(bodyLenMm / 10).toFixed(1)} см`,
+        `Втачной рукав (высокий окат 14.5 см): длина ${(sleeveLenMm / 10).toFixed(1)} см`,
+        `Горловина (${necklineType === 'vneck' ? 'V-вырез' : necklineType === 'boat' ? 'лодочка' : 'круглая'}): дуга ${necklineArcCm} см`,
+        `Припуски (Clipper2): ${allowanceMm > 0 ? `${allowanceMm} мм` : 'без припусков'}`,
+      ];
+    } else {
+      // OVERSIZED DROP-SHOULDER SWEATSHIRT BLOCK (knit / fleece) + Ribbing Neckband, Cuffs & Waistband!
+      const totalEaseMm = Math.max(14, easeCm + 12) * 10;
+      const quarterW = (bustCm * 10 + totalEaseMm) / 4;
+      const bodyLenMm = Math.max(400, 620 + lengthDeltaCm * 10);
+      const armMm = armholeDepthMm + 48; // deep relaxed armhole
+      const dropShoulderExt = 38; // extended dropped shoulder line
+
+      // Neckline geometry
+      const baseNeckW = bustCm * 0.78 + 12;
+      const neckW = Math.max(58, Math.min(quarterW - 35, baseNeckW + neckWidthDeltaMm));
+      const baseFrontNeckD = necklineType === 'boat' ? 45 : necklineType === 'vneck' ? 140 : 82;
+      const frontNeckD = Math.max(30, Math.min(armMm + 40, baseFrontNeckD + neckDepthDeltaMm));
+      const backNeckD = Math.max(20, (necklineType === 'boat' ? 28 : 26) + neckDepthDeltaMm * 0.2);
+
+      const frontNeckCmds: PathCommand[] =
+        necklineType === 'vneck'
+          ? [
+              { type: 'M', x: 0, y: frontNeckD },
+              { type: 'L', x: neckW, y: 0 },
+            ]
+          : [
+              { type: 'M', x: 0, y: frontNeckD },
+              {
+                type: 'C',
+                cp1x: neckW * (necklineType === 'boat' ? 0.65 : 0.58),
+                cp1y: frontNeckD,
+                cp2x: neckW,
+                cp2y: frontNeckD * (necklineType === 'boat' ? 0.4 : 0.55),
+                x: neckW,
+                y: 0,
+              },
+            ];
+
+      const backNeckCmds: PathCommand[] = [
+        { type: 'M', x: 0, y: backNeckD },
+        { type: 'Q', cpx: neckW * 0.7, cpy: backNeckD, x: neckW, y: 0 },
+      ];
+
+      const fullNeckMm =
+        (computeCommandsLengthMm(frontNeckCmds) + computeCommandsLengthMm(backNeckCmds)) * 2;
+      necklineArcCm = Number((fullNeckMm / 10).toFixed(1));
+
+      // Front drop-shoulder straight oversized body (no darts!)
+      const frontCmds: PathCommand[] = [
+        ...frontNeckCmds,
+        { type: 'L', x: quarterW + dropShoulderExt, y: 46 },
+        {
+          type: 'Q',
+          cpx: quarterW + 6,
+          cpy: armMm * 0.72,
+          x: quarterW,
+          y: armMm,
+        },
+        { type: 'L', x: quarterW, y: bodyLenMm },
+        { type: 'L', x: 0, y: bodyLenMm },
+        { type: 'Z' },
+      ];
+
+      // Back drop-shoulder straight oversized body
+      const bx = quarterW + dropShoulderExt + 55;
+      const backCmds: PathCommand[] = [
+        { type: 'M', x: bx, y: backNeckD },
+        { type: 'Q', cpx: bx + neckW * 0.7, cpy: backNeckD, x: bx + neckW, y: 0 },
+        { type: 'L', x: bx + quarterW + dropShoulderExt, y: 44 },
+        {
+          type: 'Q',
+          cpx: bx + quarterW + 6,
+          cpy: armMm * 0.72,
+          x: bx + quarterW,
+          y: armMm,
+        },
+        { type: 'L', x: bx + quarterW, y: bodyLenMm },
+        { type: 'L', x: bx, y: bodyLenMm },
+        { type: 'Z' },
+      ];
+
+      // Wide low-cap drop-shoulder sleeve
+      const sx = bx + quarterW + dropShoulderExt + 55;
+      const sleeveLenMm = Math.max(180, heightCm * 3.15 + sleeveDeltaCm * 10);
+      const sleeveTopW = armMm * 1.72;
+      const sleeveCuffW = 215;
+      const capH = 52;
+      const sleeveCmds: PathCommand[] = [
+        { type: 'M', x: sx, y: capH },
+        {
+          type: 'Q',
+          cpx: sx + sleeveTopW * 0.5,
+          cpy: -capH * 0.35,
+          x: sx + sleeveTopW,
+          y: capH,
+        },
+        { type: 'L', x: sx + sleeveTopW / 2 + sleeveCuffW / 2, y: sleeveLenMm },
+        { type: 'L', x: sx + sleeveTopW / 2 - sleeveCuffW / 2, y: sleeveLenMm },
+        { type: 'Z' },
+      ];
+
+      // Separate Ribbing (Кашкорсе) pieces below the body!
+      const ribY = Math.max(bodyLenMm, sleeveLenMm) + 55;
+      const neckbandW = Math.round(fullNeckMm * 0.8);
+      const neckbandH = 48;
+      const waistbandW = Math.round(quarterW * 2 * 0.86); // 1/2 waistband on fold
+      const waistbandH = 110;
+      const cuffW = Math.round(sleeveCuffW * 0.82);
+      const cuffH = 110;
+
+      const makeRect = (x: number, y: number, w: number, h: number): PathCommand[] => [
+        { type: 'M', x, y },
+        { type: 'L', x: x + w, y },
+        { type: 'L', x: x + w, y: y + h },
+        { type: 'L', x, y: y + h },
+        { type: 'Z' },
+      ];
+
+      const neckbandCmds = makeRect(0, ribY, neckbandW, neckbandH);
+      const cuffCmds = makeRect(neckbandW + 45, ribY, cuffW, cuffH);
+      const waistbandCmds = makeRect(0, ribY + neckbandH + 35, waistbandW, waistbandH);
+
+      const mainPieces: [string, string, PathCommand[], { x: number; y: number }][] = [
+        ['front', 'Sweat Front (1/2)', frontCmds, { x: 20, y: bodyLenMm * 0.55 }],
+        ['back', 'Sweat Back (1/2)', backCmds, { x: bx + 20, y: bodyLenMm * 0.55 }],
+        ['sleeve', 'Drop Sleeve', sleeveCmds, { x: sx + sleeveTopW * 0.3, y: sleeveLenMm * 0.5 }],
+        ['neckband', `Rib Neck ${(neckbandW / 10).toFixed(1)}cm`, neckbandCmds, { x: 10, y: ribY + 30 }],
+        ['cuff', `Rib Cuff x2 (${(cuffW / 10).toFixed(1)}cm)`, cuffCmds, { x: neckbandW + 55, y: ribY + 60 }],
+        ['waistband', `Rib Hem 1/2 (${(waistbandW / 10).toFixed(1)}cm)`, waistbandCmds, { x: 10, y: ribY + neckbandH + 95 }],
+      ];
+
+      for (const [pid, pname, cmds, labelPos] of mainPieces) {
+        const isRib = pid === 'neckband' || pid === 'cuff' || pid === 'waistband';
+        paths.push({
+          id: `sweat-${pid}`,
+          layerId: 'contour',
+          pieceId: pid,
+          role: 'contour',
+          strokeColor: isRib ? '#2563EB' : '#C85A3F',
+          strokeWidthMm: 0.9,
+          closed: true,
+          commands: cmds,
+        });
+        if (allowanceMm > 0) {
+          offsetClosedPathMm(cmds, allowanceMm).forEach((off, j) => {
+            paths.push({
+              id: `sweat-sa-${pid}-${j}`,
+              layerId: 'allowance',
+              pieceId: pid,
+              role: 'seam_allowance',
+              strokeColor: '#4B6B58',
+              strokeWidthMm: 0.6,
+              dashed: true,
+              closed: true,
+              commands: off,
+            });
+          });
+        }
+        pieces.push({ id: pid, name: pname, labelPos });
+      }
+
+      widthMm = Math.max(sx + sleeveTopW, neckbandW + 45 + cuffW, waistbandW) + allowanceMm * 2;
+      heightMm = ribY + neckbandH + 35 + waistbandH + allowanceMm * 2;
+      title = 'Базовый свитшот оверсайз + кашкорсе (мм)';
+      summary = [
+        `Свободный прямой крой со спущенным плечом (+${(dropShoulderExt / 10).toFixed(1)} см), без вытачек`,
+        `Длина изделия: ${(bodyLenMm / 10).toFixed(1)} см · Широкий рукав (низкий окат 5.2 см): ${(sleeveLenMm / 10).toFixed(1)} см`,
+        `Кашкорсе (синие детали): бейка ${(neckbandW / 10).toFixed(1)}×4.8 см · манжеты ×2 ${(cuffW / 10).toFixed(1)}×11 см · пояс низа (1/2) ${(waistbandW / 10).toFixed(1)}×11 см`,
+        `Припуски под оверлок (Clipper2): ${allowanceMm > 0 ? `${allowanceMm} мм` : 'без припусков'}`,
       ];
     }
 

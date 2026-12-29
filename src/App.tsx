@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Sliders,
@@ -9,14 +9,38 @@ import {
   Settings,
 } from 'lucide-react';
 import { CatalogView } from './components/CatalogView';
-import { MachinesView } from './components/MachinesView';
-import { ProjectorView } from './components/ProjectorView';
-import { VectorEditorView } from './components/VectorEditorView';
-import { StashView } from './components/StashView';
-import { ProjectsView } from './components/ProjectsView';
-import { SettingsView } from './components/SettingsView';
-import { UpdateModal } from './components/UpdateModal';
 import { useLocalStorage } from './hooks/useLocalStorage';
+
+const MachinesView = lazy(() =>
+  import('./components/MachinesView').then((m) => ({ default: m.MachinesView }))
+);
+const ProjectorView = lazy(() =>
+  import('./components/ProjectorView').then((m) => ({ default: m.ProjectorView }))
+);
+const VectorEditorView = lazy(() =>
+  import('./components/VectorEditorView').then((m) => ({ default: m.VectorEditorView }))
+);
+const StashView = lazy(() =>
+  import('./components/StashView').then((m) => ({ default: m.StashView }))
+);
+const ProjectsView = lazy(() =>
+  import('./components/ProjectsView').then((m) => ({ default: m.ProjectsView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const UpdateModal = lazy(() =>
+  import('./components/UpdateModal').then((m) => ({ default: m.UpdateModal }))
+);
+
+function TabFallback() {
+  return (
+    <div className="flex items-center justify-center py-20 text-sm text-[#7B746B]">
+      <div className="w-5 h-5 rounded-full border-2 border-[#C85A3F] border-t-transparent animate-spin mr-2.5" />
+      Загрузка раздела…
+    </div>
+  );
+}
 import { PROJECT_TEMPLATES } from './data/glossary';
 import {
   checkForUpdates,
@@ -96,7 +120,7 @@ export default function App() {
   const skipNextCloudSaveRef = useRef(false);
 
   // Auto-updater & PDF state
-  const [appVersion, setAppVersion] = useState<string>('1.2.1');
+  const [appVersion, setAppVersion] = useState<string>('1.2.2');
   const [projectorMode, setProjectorMode] = useState<'projector' | 'editor'>('projector');
   const [externalPdf, setExternalPdf] = useState<{
     name: string;
@@ -391,6 +415,7 @@ export default function App() {
       {/* Main Content */}
       <main className="flex-1 min-w-0 w-full overflow-x-hidden md:pl-64 pb-24 md:pb-8">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-7">
+          <Suspense fallback={<TabFallback />}>
           {activeTab === 'catalog' && (
             <CatalogView
               profiles={profiles}
@@ -501,6 +526,7 @@ export default function App() {
               onCheckUpdates={handleManualUpdateCheck}
             />
           )}
+          </Suspense>
         </div>
       </main>
 
@@ -531,7 +557,9 @@ export default function App() {
 
       {/* Update Modal */}
       {showUpdateModal && (
-        <UpdateModal release={updateInfo} onClose={() => setShowUpdateModal(false)} />
+        <Suspense fallback={null}>
+          <UpdateModal release={updateInfo} onClose={() => setShowUpdateModal(false)} />
+        </Suspense>
       )}
     </div>
   );

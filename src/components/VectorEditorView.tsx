@@ -163,14 +163,20 @@ export function VectorEditorView({
   useEffect(() => {
     if (!initialPdfBytes || doc) return;
     let cancelled = false;
-    setLoading(true);
-    setError('');
     const copy = new Uint8Array(initialPdfBytes);
-    pdfjsLib
-      .getDocument({ data: copy })
-      .promise.then((pdf) => parsePdfPageToPatternDocument(pdf, 1, initialPdfName || 'PDF Выкройка'))
+    Promise.resolve()
+      .then(() => {
+        if (cancelled) return null;
+        setLoading(true);
+        setError('');
+        return pdfjsLib.getDocument({ data: copy }).promise;
+      })
+      .then((pdf) => {
+        if (!pdf || cancelled) return null;
+        return parsePdfPageToPatternDocument(pdf, 1, initialPdfName || 'PDF Выкройка');
+      })
       .then((parsed) => {
-        if (!cancelled) {
+        if (!cancelled && parsed) {
           setDoc(parsed);
           camRef.current = { x: 24, y: 24, scale: Math.min(1.2, 320 / Math.max(200, parsed.widthMm)) };
         }

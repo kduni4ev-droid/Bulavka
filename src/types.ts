@@ -83,6 +83,7 @@ export interface StashItem {
   pricePerMeter?: number;
   prewashed: boolean;
   notes: string;
+  photoStorageId?: string;
   photoDataUrl?: string;
   createdAt: string;
 }

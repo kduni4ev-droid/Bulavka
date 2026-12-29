@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import {
   Search,
@@ -19,14 +19,20 @@ import {
   ChevronRight,
   Maximize2,
 } from 'lucide-react';
-import bundledData from '../data/parsedPatterns.json';
-import { BasePatternBuilder } from './BasePatternBuilder';
-import { JournalView } from './JournalView';
 import {
   calculateFitAdjustment,
   fetchGitHubPatterns,
   fetchLiveOpenPatterns,
 } from '../services/patternCatalog';
+
+const BasePatternBuilder = lazy(() =>
+  import('./BasePatternBuilder').then((m) => ({ default: m.BasePatternBuilder }))
+);
+const JournalView = lazy(() =>
+  import('./JournalView').then((m) => ({ default: m.JournalView }))
+);
+
+let cachedBundledPatterns: ParsedPattern[] | null = null;
 import { AppUpdater } from '../services/updater';
 import { savePdfToStore } from '../services/pdfStore';
 import { getFitRiskAssessment } from '../utils/fitRisk';
@@ -154,6 +160,33 @@ export function CatalogView({
   const setOnlyDirectPdf = (v: boolean) => setFilters((f) => ({ ...f, onlyDirectPdf: v }));
 
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
+  const [bundledPatterns, setBundledPatterns] = useState<ParsedPattern[]>(
+    () => cachedBundledPatterns || []
+  );
+  const [bundledLoading, setBundledLoading] = useState<boolean>(!cachedBundledPatterns);
+
+  useEffect(() => {
+    if (cachedBundledPatterns) return;
+    let cancelled = false;
+    fetch('./data/patterns.json')
+      .then((res) => (res.ok ? res.json() : { patterns: [] }))
+      .then((data: { patterns?: ParsedPattern[] }) => {
+        const list = Array.isArray(data?.patterns) ? data.patterns : [];
+        cachedBundledPatterns = list;
+        if (!cancelled) {
+          setBundledPatterns(list);
+        }
+      })
+      .catch(() => {
+        // Offline / fallback to livePatterns if available
+      })
+      .finally(() => {
+        if (!cancelled) setBundledLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const [selectedPattern, setSelectedPattern] = useState<ParsedPattern | null>(null);
   const [photoIndex, setPhotoIndex] = useState<number>(0);
@@ -296,14 +329,14 @@ export function CatalogView({
 
   const allPatterns = useMemo(() => {
     const map = new Map<string, ParsedPattern>();
-    for (const p of bundledData.patterns as ParsedPattern[]) {
+    for (const p of bundledPatterns) {
       map.set(p.id, p);
     }
     for (const p of livePatterns) {
       map.set(p.id, p);
     }
     return Array.from(map.values());
-  }, [livePatterns]);
+  }, [bundledPatterns, livePatterns]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -600,7 +633,12 @@ export function CatalogView({
             </div>
           </div>
 
-          {displayedPatterns.length === 0 ? (
+          {bundledLoading && allPatterns.length === 0 ? (
+            <div className="bg-white border border-[#EAE4DC] rounded-2xl p-10 text-center text-sm text-[#6E675F] flex items-center justify-center gap-2.5">
+              <div className="w-5 h-5 rounded-full border-2 border-[#C85A3F] border-t-transparent animate-spin" />
+              Загружаем каталог выкроек…
+            </div>
+          ) : displayedPatterns.length === 0 ? (
             <div className="bg-white border border-dashed border-[#DDD5C9] rounded-2xl p-8 text-center text-sm text-[#6E675F]">
               По заданным параметрам выкроек не найдено. Попробуйте ослабить фильтры.
             </div>
@@ -726,6 +764,11 @@ export function CatalogView({
 
       {/* SUBTAB 2: BASE PATTERN BUILDER */}
       {subTab === 'builder' && (
+        <Suspense
+          fallback={
+            <div className="py-12 text-center text-sm text-[#7B746B]">Загрузка конструктора…</div>
+          }
+        >
         <BasePatternBuilder
           measurements={fallbackMeasurements}
           setMeasurements={() => onGoToSettings()}
@@ -759,10 +802,19 @@ export function CatalogView({
             );
           }}
         />
+        </Suspense>
       )}
 
       {/* SUBTAB 3: JOURNAL & PERSONAL BLOG/VLOG */}
-      {subTab === 'journal' && <JournalView measurements={fallbackMeasurements} />}
+      {subTab === 'journal' && (
+        <Suspense
+          fallback={
+            <div className="py-12 text-center text-sm text-[#7B746B]">Загрузка статей и блога…</div>
+          }
+        >
+          <JournalView measurements={fallbackMeasurements} />
+        </Suspense>
+      )}
 
       {/* Pattern Detail & Real Fit Adapter Modal */}
       {selectedPattern && selectedFit && (

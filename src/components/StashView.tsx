@@ -10,6 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import { FABRIC_CATALOG, suggestGarments } from '../data/fabrics';
+import { deleteImageFromStore, saveImageToStore } from '../services/pdfStore';
+import { StoredImage } from './StoredImage';
 import type { StashItem } from '../types';
 
 interface StashViewProps {
@@ -68,9 +70,19 @@ export function StashView({ stash, setStash, onStartProjectFromStash }: StashVie
     }
   };
 
-  const handleAdd = (e: React.FormEvent) => {
+  const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    let photoStorageId: string | undefined;
+    if (photoDataUrl) {
+      const imgId = `stash-img-${Date.now()}`;
+      try {
+        await saveImageToStore(imgId, photoDataUrl);
+        photoStorageId = imgId;
+      } catch {
+        // fallback handled below if binary store fails
+      }
+    }
     const newItem: StashItem = {
       id: `stash-${Date.now()}`,
       name: name.trim(),
@@ -81,7 +93,8 @@ export function StashView({ stash, setStash, onStartProjectFromStash }: StashVie
       status: 'in_stock',
       prewashed,
       notes: notes.trim(),
-      photoDataUrl,
+      photoStorageId,
+      photoDataUrl: photoStorageId ? undefined : photoDataUrl,
       createdAt: new Date().toISOString().slice(0, 10),
     };
     setStash((prev) => [newItem, ...prev]);
@@ -101,6 +114,10 @@ export function StashView({ stash, setStash, onStartProjectFromStash }: StashVie
   };
 
   const deleteItem = (id: string) => {
+    const target = stash.find((i) => i.id === id);
+    if (target?.photoStorageId) {
+      deleteImageFromStore(target.photoStorageId).catch(() => {});
+    }
     setStash((prev) => prev.filter((item) => item.id !== id));
   };
 
@@ -291,9 +308,10 @@ export function StashView({ stash, setStash, onStartProjectFromStash }: StashVie
                 className="bg-white border border-[#EAE4DC] rounded-2xl overflow-hidden flex flex-col justify-between shadow-2xs"
               >
                 <div>
-                  {item.photoDataUrl ? (
-                    <img
-                      src={item.photoDataUrl}
+                  {item.photoStorageId || item.photoDataUrl ? (
+                    <StoredImage
+                      photoStorageId={item.photoStorageId}
+                      fallbackDataUrl={item.photoDataUrl}
                       alt={item.name}
                       className="w-full h-36 object-cover border-b border-[#F0EAE2]"
                     />

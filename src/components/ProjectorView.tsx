@@ -180,11 +180,15 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
 
   // Extract OCG layers when a new PDF is loaded
   useEffect(() => {
-    if (!pdfDoc) {
-      setOcgLayers([]);
-      return;
-    }
     let cancelled = false;
+    if (!pdfDoc) {
+      Promise.resolve().then(() => {
+        if (!cancelled) setOcgLayers([]);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     pdfDoc
       .getOptionalContentConfig()
       .then((cfg) => {
@@ -230,6 +234,28 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
     };
   }, [pdfDoc]);
 
+  // Keep latest transform/print/OCG params in a ref so renderSource doesn't re-rasterize PDF on rotation/scale changes
+  const renderParamsRef = useRef({
+    rotation,
+    mirrored,
+    fitScaleX,
+    fitScaleY,
+    printMarginMm,
+    hasOcgLayers: ocgLayers.length > 0,
+    buildOcgConfigPromise,
+  });
+  useEffect(() => {
+    renderParamsRef.current = {
+      rotation,
+      mirrored,
+      fitScaleX,
+      fitScaleY,
+      printMarginMm,
+      hasOcgLayers: ocgLayers.length > 0,
+      buildOcgConfigPromise,
+    };
+  }, [rotation, mirrored, fitScaleX, fitScaleY, printMarginMm, ocgLayers.length, buildOcgConfigPromise]);
+
   // Render PDF page OR calibration sheet (re-renders only on doc/page/OCG change!)
   useEffect(() => {
     let cancelled = false;
@@ -239,6 +265,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
       if (!canvas) return;
       const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) return;
+      const params = renderParamsRef.current;
 
       if (showCalibration) {
         const factor = 2;
@@ -287,7 +314,13 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         ctx.fillStyle = '#555555';
         ctx.fillText('Приложите линейку и подгоните масштаб (%)', sqX + 20, sqY + Math.round(pxPerCm * 7.3));
 
-        applyGpuTransform(scaleRef.current, rotation, mirrored, fitScaleX, fitScaleY);
+        applyGpuTransform(
+          scaleRef.current,
+          params.rotation,
+          params.mirrored,
+          params.fitScaleX,
+          params.fitScaleY
+        );
         return;
       }
 
@@ -299,7 +332,15 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         if (cancelled) return;
 
         const rawVp = page.getViewport({ scale: 1 });
-        setTilingPlan(computeA4TilingPlan(rawVp.width, rawVp.height, printMarginMm, fitScaleX, fitScaleY));
+        setTilingPlan(
+          computeA4TilingPlan(
+            rawVp.width,
+            rawVp.height,
+            params.printMarginMm,
+            params.fitScaleX,
+            params.fitScaleY
+          )
+        );
 
         const baseViewport = page.getViewport({ scale: 96 / 72 });
         const maxSide = Math.max(baseViewport.width, baseViewport.height);
@@ -313,7 +354,7 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        const ocgPromise = ocgLayers.length > 0 ? buildOcgConfigPromise() : undefined;
+        const ocgPromise = params.hasOcgLayers ? params.buildOcgConfigPromise() : undefined;
 
         await page.render({
           canvasContext: ctx,
@@ -325,7 +366,14 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
         }).promise;
 
         if (!cancelled) {
-          applyGpuTransform(scaleRef.current, rotation, mirrored, fitScaleX, fitScaleY);
+          const latest = renderParamsRef.current;
+          applyGpuTransform(
+            scaleRef.current,
+            latest.rotation,
+            latest.mirrored,
+            latest.fitScaleX,
+            latest.fitScaleY
+          );
         }
       } catch (err) {
         if (!cancelled) {
@@ -346,14 +394,17 @@ export function ProjectorView({ externalPdf }: ProjectorViewProps) {
   useEffect(() => {
     if (!externalPdf) return;
     let cancelled = false;
-    setError('');
-    setLoading(true);
-    setShowCalibration(false);
     const copy = new Uint8Array(externalPdf.bytes);
-    pdfjsLib
-      .getDocument({ data: copy })
-      .promise.then((doc) => {
-        if (cancelled) return;
+    Promise.resolve()
+      .then(() => {
+        if (cancelled) return null;
+        setError('');
+        setLoading(true);
+        setShowCalibration(false);
+        return pdfjsLib.getDocument({ data: copy }).promise;
+      })
+      .then((doc) => {
+        if (cancelled || !doc) return;
         setPdfDoc(doc);
         setNumPages(doc.numPages);
         setPageNum(1);

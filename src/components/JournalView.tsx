@@ -16,6 +16,8 @@ import {
   publishCloudCommunityReview,
 } from '../services/firebase';
 import { fetchCommunityReviews } from '../services/patternCatalog';
+import { saveImageToStore } from '../services/pdfStore';
+import { StoredImage } from './StoredImage';
 import type { CommunityReview, UserMeasurements } from '../types';
 
 interface JournalViewProps {
@@ -24,6 +26,7 @@ interface JournalViewProps {
 
 interface BlogPost extends CommunityReview {
   videoUrl?: string;
+  photoStorageId?: string;
   photoDataUrl?: string;
 }
 
@@ -250,7 +253,17 @@ export function JournalView({ measurements }: JournalViewProps) {
     e.preventDefault();
     if (!title.trim() || !text.trim()) return;
     const approxRu = Math.round(measurements.bustCm / 2);
-    const payload: Omit<BlogPost, 'id'> = {
+    let photoStorageId: string | undefined;
+    if (photoDataUrl) {
+      const imgId = `blog-img-${Date.now()}`;
+      try {
+        await saveImageToStore(imgId, photoDataUrl);
+        photoStorageId = imgId;
+      } catch {
+        // fallback to dataUrl if binary store fails
+      }
+    }
+    const localPayload: Omit<BlogPost, 'id'> = {
       patternId: 'blog',
       patternTitle: title.trim(),
       author: author.trim() || 'Мой швейный дневник',
@@ -260,14 +273,25 @@ export function JournalView({ measurements }: JournalViewProps) {
       rating,
       adjustments: text.trim(),
       videoUrl: videoUrl.trim() || undefined,
-      photoDataUrl,
+      photoStorageId,
+      photoDataUrl: photoStorageId ? undefined : photoDataUrl,
       createdAt: new Date().toISOString().slice(0, 10),
     };
-    const localItem: BlogPost = { ...payload, id: `blog-${Date.now()}` };
+    const localItem: BlogPost = { ...localPayload, id: `blog-${Date.now()}` };
     setLocalPosts((prev) => [localItem, ...prev]);
 
     try {
-      await publishCloudCommunityReview(payload);
+      await publishCloudCommunityReview({
+        patternId: localPayload.patternId,
+        patternTitle: localPayload.patternTitle,
+        author: localPayload.author,
+        heightCm: localPayload.heightCm,
+        sizeRu: localPayload.sizeRu,
+        fabric: localPayload.fabric,
+        rating: localPayload.rating,
+        adjustments: localPayload.adjustments,
+        createdAt: localPayload.createdAt,
+      });
     } catch {
       // Saved locally if offline or not logged in
     }
@@ -498,9 +522,10 @@ export function JournalView({ measurements }: JournalViewProps) {
                   key={post.id}
                   className="bg-white border border-[#EAE4DC] rounded-2xl overflow-hidden flex flex-col"
                 >
-                  {post.photoDataUrl && (
-                    <img
-                      src={post.photoDataUrl}
+                  {(post.photoStorageId || post.photoDataUrl) && (
+                    <StoredImage
+                      photoStorageId={post.photoStorageId}
+                      fallbackDataUrl={post.photoDataUrl}
                       alt={post.patternTitle}
                       className="w-full h-48 object-cover border-b border-[#F0EAE2]"
                     />

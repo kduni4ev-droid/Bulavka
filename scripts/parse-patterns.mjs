@@ -448,7 +448,7 @@ async function main() {
   // Reuse existing Russian translations so we only translate brand-new items!
   const existingRu = new Map();
   try {
-    const prevRaw = await fs.readFile(path.resolve('src/data/parsedPatterns.json'), 'utf-8');
+    const prevRaw = await fs.readFile(path.resolve('public/data/patterns.json'), 'utf-8');
     const prevJson = JSON.parse(prevRaw);
     for (const p of prevJson.patterns || []) {
       if (p.id && p.title && /[а-яё]/i.test(p.title)) {
@@ -485,7 +485,8 @@ async function main() {
   };
 
   const compactJson = JSON.stringify(payload);
-  await fs.writeFile(path.resolve('src/data/parsedPatterns.json'), compactJson, 'utf-8');
+  await fs.mkdir(path.resolve('public/data'), { recursive: true });
+  await fs.writeFile(path.resolve('public/data/patterns.json'), compactJson, 'utf-8');
   await fs.mkdir(path.resolve('releases'), { recursive: true });
   await fs.writeFile(path.resolve('releases/patterns.json'), compactJson, 'utf-8');
   console.log(
